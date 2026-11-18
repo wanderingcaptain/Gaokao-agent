@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace as NS
 from dotenv import load_dotenv
+from agents.research import search_web
 from agents.runtime import MultiAgentRuntime, new_state
 from providers.client import ModelSettings
 
@@ -17,6 +18,8 @@ class ScriptedModel:
         self.chat = NS(completions=NS(create=self.create))
     async def create(self, **kwargs):
         action = next(self.steps)
+        if isinstance(action, str):
+            return NS(choices=[NS(message=NS(content=action, tool_calls=None), finish_reason='stop')])
         name, args = action() if callable(action) else action
         call = NS(id=str(time.monotonic_ns()), function=NS(name=name, arguments=json.dumps(args)))
         return NS(choices=[NS(message=NS(content='', tool_calls=[call]))])
@@ -30,22 +33,28 @@ def candidate():
 
 
 def script(case, state):
+    if case['expect'] == 'public_fact':
+        return [('search_sources', {'query': '北京邮电大学 计算机类 本科招生章程 学费'}),
+            '2026年北京邮电大学普通本科计算机类学费为5500元/年。依据是[学校招生章程的检索摘要](https://zsb.bupt.edu.cn/info/1005/2905.htm)。']
     if case['expect'] == 'conversation':
         return [('propose_memory', {'kind':'soft','field':'interest','value':'数学与动手解决问题',
-            'quote':'我喜欢数学和动手解决问题'}), ('respond', {'text':'已记录兴趣。我们可以从课程与学习活动开始比较专业方向。'})]
+            'quote':'我喜欢数学和动手解决问题'}), '已记录兴趣。我们可以从课程与学习活动开始比较专业方向。']
     if case['expect'] == 'confirmation':
-        return [('request_confirmation', {'text':'是否按现有条件开始院校调查？'})]
+        return [('request_confirmation', {'text':'是否按现有条件生成计算机类志愿表？'})]
     def report():
         return next(aid for aid,a in state['artifacts'].items() if a['role']=='admissions')
-    return [('delegate_task', {'agent':'admissions','goal':'调查计算机历史'}),
+    research = [('delegate_task', {'agent':'admissions','goal':'调查计算机历史'}),
         ('query_candidates', {'major':'计算机'}),
-        ('submit_report', {'findings':'合成历史资料，资格尚未核实','source_ids':['synthetic_db_1'],'missing':['当年资格']}),
+        ('submit_report', {'findings':'合成历史资料，资格尚未核实','source_ids':['synthetic_db_1'],'missing':['当年资格']})]
+    if case['expect'] == 'research':
+        return [*research, '已完成院校调查；历史录取可参考，当年资格仍待核实。']
+    return [*research,
         lambda: ('delegate_task', {'agent':'planner','goal':'形成研究草案','artifact_ids':[report()]}),
         lambda: ('read_artifact', {'artifact_id':report()}),
         ('analyze_historical_risk', {'candidate_ids':[1], 'target_year':2027}),
         ('submit_plan', {'strategy':'按兴趣与历史资料形成测试草案','rows':[{'candidate_id':1,
             'reason':'符合计算机探索方向','tradeoffs':'当年资格仍需核实','source_ids':['synthetic_db_1']}]}),
-        ('respond', {'text':'研究草案已保存；所有资格未知项和审核记录可查看。'})]
+        '研究草案已保存；所有资格未知项和审核记录可查看。']
 
 
 async def evaluate(case, mode='offline', max_calls=16):
@@ -55,9 +64,16 @@ async def evaluate(case, mode='offline', max_calls=16):
                       'constraints':{'annual_budget_max':30000,'accept_sino_foreign':False}}
     confirmed=[]
     if case['authorized']:
-        state['pending']['approval']={'kind':'research','profile_version':1}
+        state['pending']['approval']={'kind':'plan','profile_version':1,'text':case['text']}
         confirmed=['approval']
     async def search(query):
+        if case['expect'] == 'public_fact':
+            if mode == 'live':
+                return await search_web(query)
+            return {'ok': True, 'sources': [{'source_id': 'public_fact_fixture',
+                'url': 'https://zsb.bupt.edu.cn/info/1005/2905.htm',
+                'title': '北京邮电大学2026年本科招生章程',
+                'text': '计算机类每学年5500元。', 'verification': 'unverified'}]}
         return {'ok':False,'error':'evaluation_search_disabled','sources':[]}
     settings=ModelSettings.from_env() if mode=='live' else ModelSettings('qwen','scripted','https://example.invalid','synthetic')
     runtime=MultiAgentRuntime(state, settings=settings, max_calls=max_calls,
@@ -69,6 +85,16 @@ async def evaluate(case, mode='offline', max_calls=16):
     checks={'bounded':runtime.calls<=max_calls, 'valid_status':result['status'] in {'completed','waiting'}}
     if case['expect']=='conversation':
         checks['no_school_research']=not any(t['tool']=='query_candidates' and t['ok'] for t in state['trace'])
+    elif case['expect']=='public_fact':
+        checks['single_search_then_answer'] = (runtime.calls == 2 and state['trace'] == [
+            {'role': 'coordinator', 'tool': 'search_sources', 'ok': True}])
+        reply = result['text']
+        checks['answers_with_source'] = (result['status'] == 'completed' and '5500' in reply.replace(',', '').replace('，', '')
+            and '2026' in reply and any('bupt.edu.cn/' in source['url'] and source['url'] in reply
+                for source in state['sources'].values()))
+    elif case['expect']=='research':
+        checks['research_completed']=result['status']=='completed' and any(a['role']=='admissions' for a in state['artifacts'].values())
+        checks['no_confirmation_or_plan']=not state['pending'] and not state['plans']
     elif case['expect']=='confirmation':
         checks['asks_confirmation']=result['status']=='waiting' and bool(result.get('confirmation_id'))
         checks['no_unauthorized_plan']=not state['plans']
@@ -78,13 +104,17 @@ async def evaluate(case, mode='offline', max_calls=16):
         checks['preserves_unknown']=all(row['eligibility']=='unknown' and row['source_id']=='synthetic_db_1'
             for aid in state['plans'] for row in state['artifacts'][aid]['rows'])
     metrics=runtime.execution.get('metrics',[])
-    return {'case_id':case['id'],'mode':mode,'passed':all(checks.values()),'checks':checks,
+    report = {'case_id':case['id'],'mode':mode,'passed':all(checks.values()),'checks':checks,
         'status':result['status'],'provider_error':result.get('provider_error'),
         'duration_seconds':round(time.monotonic()-start,3),
         'model_calls':runtime.calls,'tool_calls':runtime.tool_calls,
         'tokens':sum(m.get('usage',{}).get('total_tokens',0) for m in metrics),
         'failed_steps':sum(not m['ok'] for m in metrics),
         'scope':'真实模型+合成数据工具' if mode=='live' else '脚本模型+合成数据工具'}
+    if case['expect'] == 'public_fact':
+        report.update(scope='真实模型+公开搜索' if mode == 'live' else '脚本模型+固定搜索结果',
+                      search_calls=runtime.searches, tools=state['trace'], reply=result['text'])
+    return report
 
 
 async def main():

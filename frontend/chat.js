@@ -13,7 +13,8 @@ const FIELDS = {interest: '兴趣', career_goal: '职业方向', learning_prefer
 const ELIGIBILITY = {eligible: '条件符合', ineligible: '条件不符', unknown: '待核实', conflicting: '资料冲突'};
 const SUBJECTS = ['物理', '历史', '化学', '生物', '地理', '政治'];
 const TOOLS = {
-  get_profile: '读取考生条件', query_candidates: '查询历史录取', search_sources: '查找公开来源',
+  get_profile: '读取考生条件', update_profile: '更新考生画像', query_candidates: '查询历史录取', search_sources: '查找公开来源',
+  delegate_task: '委派研究任务', wait_tasks: '等待所需研究结果',
   get_candidate_details: '读取候选详情', compare_candidates: '比较候选',
   analyze_historical_risk: '分析历史位次', submit_report: '保存研究报告',
   submit_plan: '提交方案审核', validate_plan: '检查方案条件',
@@ -40,6 +41,8 @@ let authPending = false;
 let historyRequest = 0;
 let historyQuery = null;
 let currentArtifact = null;
+let replyRun = null;
+let replyFrame = 0;
 const comparison = new Map();
 
 function element(tag, text, className) {
@@ -255,6 +258,8 @@ function setDraft(text) {
 async function selectSession(id, {replace = false, writeUrl = true, focus = false} = {}) {
   const epoch = authEpoch;
   const version = ++selection;
+  replyRun = null;
+  cancelAnimationFrame(replyFrame);
   const session = sessions.find(item => item.id === id);
   if (session) showingArchive = session.archived;
   sid = id;
@@ -319,6 +324,7 @@ function renderControls() {
 }
 
 function renderConversation(forceScroll = false) {
+  cancelAnimationFrame(replyFrame);
   const log = $('messages');
   const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
   const oldTop = log.scrollTop;
@@ -343,11 +349,18 @@ function renderConversation(forceScroll = false) {
     }
     log.append(welcome);
   }
-  for (const message of conversation) log.append(messageNode(message.role, message.content));
+  const latest = current?.runs[0];
+  for (const [index, message] of conversation.entries()) {
+    const reveal = index === conversation.length - 1 && message.role === 'assistant'
+      && replyRun?.id === latest?.id && terminalReply(latest, message);
+    log.append(messageNode(message.role, message.content, reveal ? replyRun : null));
+  }
   if (run && !current?.input_saved && !current?.runs.some(item => item.id === run.id && TERMINAL.has(item.status))) {
     log.append(messageNode('user', run.input_text));
   }
-  const latest = current?.runs[0];
+  if (watcher?.id === run?.id && watcher?.reply && !current?.input_saved) {
+    renderStreamReply(watcher);
+  }
   if (latest && !run && ['failed', 'degraded', 'cancelled'].includes(latest.status)) {
     const actions = element('div', null, 'actions');
     const retry = current.runs.find(item => item.input_text && !item.confirmed);
@@ -373,16 +386,71 @@ function renderConversation(forceScroll = false) {
   log.scrollTop = forceScroll || nearBottom ? log.scrollHeight : oldTop;
 }
 
-function messageNode(role, text) {
+function terminalReply(run, message) {
+  return run && ['completed', 'waiting'].includes(run.status) && run.result?.text === message.content;
+}
+
+function renderStreamReply(stream) {
+  if (selectedRun()?.id !== stream.id || current?.input_saved) return;
+  const log = $('messages');
+  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+  let row = $('stream-reply');
+  if (!stream.reply) {
+    row?.remove();
+    return;
+  }
+  if (!row) {
+    row = element('article', null, 'message assistant');
+    row.id = 'stream-reply';
+    row.setAttribute('aria-live', 'off');
+    row.append(element('div', '志愿研究助手', 'message-label'));
+    const body = element('div', '', 'message-text');
+    body.style.whiteSpace = 'pre-wrap';
+    row.append(body);
+    log.append(row);
+  }
+  row.lastElementChild.textContent = stream.reply;
+  if (atBottom) log.scrollTop = log.scrollHeight;
+}
+
+function messageNode(role, text, reveal = null) {
   const row = element('article', null, 'message ' + (role === 'user' ? 'user' : 'assistant'));
   const label = element('div', null, 'message-label');
   label.append(element('strong', role === 'user' ? '你' : '志愿研究助手'), button('复制', () => copy(text).catch(handleError)));
   row.append(label);
   const content = element('div', null, 'message-text');
   if (role === 'user') content.textContent = text;
-  else appendAnswer(content, text || '');
+  else if (reveal && !reveal.done && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    revealAnswer(content, text, reveal);
+  } else appendAnswer(content, text || '');
   row.append(content);
   return row;
+}
+
+function revealAnswer(content, text, reveal) {
+  const log = $('messages');
+  const characters = [...text];
+  const interval = Math.min(18, 3200 / characters.length);
+  reveal.started ??= performance.now();
+  content.setAttribute('aria-live', 'off');
+  content.style.whiteSpace = 'pre-wrap';
+  function tick(now) {
+    if (!content.isConnected || replyRun !== reveal) return;
+    const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+    const count = Math.max(1, Math.floor((now - reveal.started) / interval));
+    if (count < characters.length) {
+      content.textContent = characters.slice(0, count).join('');
+      replyFrame = requestAnimationFrame(tick);
+    } else {
+      reveal.done = true;
+      content.style.whiteSpace = '';
+      content.removeAttribute('aria-live');
+      content.replaceChildren();
+      appendAnswer(content, text);
+    }
+    if (atBottom) log.scrollTop = log.scrollHeight;
+  }
+  replyFrame = requestAnimationFrame(tick);
 }
 
 function safeLink(url) {
@@ -419,13 +487,13 @@ function renderConfirmations(state) {
   const entries = Object.entries(state?.pending || {}).filter(([, item]) => item.profile_version === state.profile_version);
   container.hidden = !entries.length || !!selectedSession()?.archived;
   for (const [id, item] of entries) {
-    const description = item.kind === 'research' ? item.text : `记录${FIELDS[item.field] || item.field}：${item.value}`;
+    const description = item.kind === 'hard' ? `记录${FIELDS[item.field] || item.field}：${item.value}` : item.text;
     const card = element('div', null, 'confirmation');
     const actions = element('div', null, 'actions');
     const retry = item.retry_after_provider_error;
-    actions.append(button(retry ? '重试研究' : '确认并继续', () => send('确认：' + description, [id]).catch(handleError), 'primary'),
+    actions.append(button(retry ? '按原范围重试' : '确认并继续', () => send('确认：' + description, [id]).catch(handleError), 'primary'),
       button('略过', () => dismissConfirmation(id).catch(handleError)));
-    card.append(element('strong', retry ? '研究尚未开始，可重试原范围' : '待你确认'), element('p', description), actions);
+    card.append(element('strong', retry ? '志愿表尚未生成，可重试原范围' : '待你确认'), element('p', description), actions);
     container.append(card);
   }
 }
@@ -495,6 +563,7 @@ async function send(raw, confirmedIds = []) {
     localStorage.setItem(submissionKey, JSON.stringify(pending));
     const run = await api(sessionPath(target) + '/messages', {method: 'POST', body: {...content, request_id: pending.request_id}});
     acknowledge(pending, submissionKey, draftKey, historyKey);
+    if (target === sid && replyRun?.id !== run.id) replyRun = {id: run.id};
     if (!TERMINAL.has(run.status)) setActive(run);
     await Promise.all([loadSessions(), refreshSession()]);
   } catch (error) {
@@ -521,12 +590,13 @@ function setActive(run) {
     return;
   }
   const changed = activeRun?.id !== run.id;
+  if (changed && run.session_id === sid && replyRun?.id !== run.id) replyRun = {id: run.id};
   if (changed || run.updated_at >= activeRun.updated_at) {
     activeRun = activeRun?.id === run.id && activeRun.cancel_requested ? {...run, cancel_requested: true} : run;
   }
   if (watcher?.id !== run.id) {
     watcher?.controller.abort();
-    watcher = {id: run.id, controller: new AbortController(), steps: new Map(), cursor: 0, connected: true, epoch: authEpoch};
+    watcher = {id: run.id, controller: new AbortController(), steps: new Map(), cursor: 0, connected: true, epoch: authEpoch, reply: ''};
     watch(watcher).catch(handleError);
   }
   if (changed) renderConversation();
@@ -545,7 +615,7 @@ function renderProgress(stream) {
   const text = run.cancel_requested ? '正在停止研究…' :
     stream?.connected === false ? '进度连接中断，正在重连…' :
     run.status === 'queued' ? '已提交，等待执行…' :
-    step ? stepLabel(step) : '正在研究，离开页面后仍会继续。';
+    step ? stepLabel(step) : '收到，您可以离开当前页面，您的记录会被保存';
   $('progress-text').textContent = text;
   $('progress-steps').replaceChildren(...[...(stream?.steps.values() || [])].map(item => element('li', stepLabel(item))));
 }
@@ -598,6 +668,15 @@ async function readEvents(stream) {
         stream.cursor = event.id || stream.cursor;
         if (event.kind === 'result') return true;
         if (event.kind === 'queued' || event.kind === 'running') activeRun = {...activeRun, status: event.kind};
+        if (['queued', 'running', 'reply_reset'].includes(event.kind)) {
+          stream.reply = '';
+          renderStreamReply(stream);
+        }
+        if (event.kind === 'reply_delta') {
+          stream.reply += event.data.text;
+          if (selectedRun()?.id === stream.id && replyRun?.id === stream.id) replyRun.done = true;
+          renderStreamReply(stream);
+        }
         if (event.kind === 'cancelling') activeRun = {...activeRun, cancel_requested: true};
         if (event.kind === 'progress') stream.steps.set(event.data.step_id || event.id, event.data);
         renderProgress(stream);
@@ -1102,7 +1181,7 @@ async function searchHistory(params, offset = 0) {
       card.append(historyTable(candidate.admission_history));
       function attachHistory(plan) {
         const label = `${candidate.university_name}的${candidate.major_name}（${candidate.subject_type}，${candidate.enrollment_type}）`;
-        const prompt = plan ? `请为${label}拟一份带历史来源的志愿研究草案，先请求我确认调查。` :
+        const prompt = plan ? `请为${label}拟一份带历史来源的志愿研究草案，生成前请我确认。` :
           `请研究${label}，帮我核对历史位次与目标年度的报考条件。`;
         if (!appendDraft(prompt)) return;
         localStorage.setItem(key('history_candidate'), JSON.stringify({id: candidate.candidate_id, prompt, plan}));

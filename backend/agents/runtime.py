@@ -1,11 +1,8 @@
-"""Four-role bounded runtime, strict tool permissions, server-owned artifacts.
-
-LangGraph routes coordinator -> specialist -> coordinator. No model can self-grant consent.
-"""
+"""Four-role runtime with serial handoffs and checkpointed parallel subtasks."""
 import asyncio
 import json
 import time
-from copy import deepcopy
+from copy import copy, deepcopy
 from types import SimpleNamespace
 from openai import (APIConnectionError, AuthenticationError, InternalServerError,
                     NotFoundError, PermissionDeniedError, RateLimitError)
@@ -23,6 +20,9 @@ from agents.research import search_web, query_history
 
 class GraphState(TypedDict, total=False):
     next_role: str
+
+
+RUN_TIMEOUT_SECONDS = 15 * 60
 
 
 class BudgetExceeded(Exception):
@@ -66,6 +66,8 @@ class MultiAgentRuntime(ResearchTools):
         self.state.setdefault('source_versions', {})
         self.settings = settings or ModelSettings.from_env()
         self.client = client
+        self.stream_replies = False
+        self.reply_event = None
         self.search, self.query = search, query
         self.policies = policies
         self.max_calls, self.max_searches = max_calls, max_searches
@@ -87,33 +89,114 @@ class MultiAgentRuntime(ResearchTools):
         self.started_at = None
         self.base_elapsed = self.execution.get('elapsed_seconds', 0)
         self.recovered = bool(self.execution.get('initialized'))
+        self.parent = None
+        self.background_jobs = {}
+        self.last_subtask_status = (None, None)
+
+    def has_pending_subtasks(self):
+        return any('result' not in item for item in self.execution.get('parallel_tasks', {}).values())
+
+    def subtask_status(self, sid, item):
+        delegation = item['delegation']
+        return {'subtask_id': sid, 'agent': delegation['agent'], 'goal': delegation['goal'],
+                **item.get('result', {'status': 'running'})}
+
+    def append_subtask_status(self, messages):
+        tasks = self.execution.get('parallel_tasks', {})
+        if not tasks:
+            return
+        snapshot = json.dumps({'parallel_subtasks': [
+            self.subtask_status(sid, item) for sid, item in tasks.items()
+        ]}, ensure_ascii=False)
+        prior_messages, prior_snapshot = self.last_subtask_status
+        if prior_messages is not messages or prior_snapshot != snapshot:
+            messages.append({'role': 'user', 'content': snapshot})
+            self.last_subtask_status = (messages, snapshot)
+
+    def start_background_jobs(self):
+        for sid, item in self.execution.get('parallel_tasks', {}).items():
+            if sid in self.background_jobs:
+                job = self.background_jobs[sid]
+                if job.done():
+                    job.result()
+            elif 'result' not in item:
+                self.background_jobs[sid] = asyncio.create_task(self.run_background_job(item))
+
+    async def run_background_job(self, item):
+        # Share artifacts, counters and the worker lease. Each branch owns its
+        # message history, tool cursor and evidence read permissions.
+        child = copy(self)
+        child.parent = self
+        child.execution = item['cursor']
+        child.delegation = item['delegation']
+        child.role_messages = {}
+        child.recovered = self.recovered
+        try:
+            await child.build_graph().ainvoke({}, {'recursion_limit': 100})
+        except BudgetExceeded as exc:
+            child.finish_specialist({'status': 'failed', 'error': str(exc)})
+            child.save_execution()
+        except (APIConnectionError, RateLimitError, InternalServerError,
+                AuthenticationError, PermissionDeniedError, NotFoundError) as exc:
+            _, message = provider_failure(exc)
+            child.finish_specialist({'status': 'failed', 'error': message})
+            child.save_execution()
+
+    async def wait_tasks(self, ids, mode):
+        tasks = self.execution.get('parallel_tasks', {})
+        if any(sid not in tasks for sid in ids):
+            raise ValueError('只能等待本轮通过并行委派创建的子任务')
+        self.start_background_jobs()
+        pending = [self.background_jobs[sid] for sid in ids if 'result' not in tasks[sid]]
+        if pending and (mode == 'all' or len(pending) == len(ids)):
+            done, _ = await asyncio.wait(pending, return_when=(
+                asyncio.ALL_COMPLETED if mode == 'all' else asyncio.FIRST_COMPLETED))
+            for job in done:
+                job.result()
+        return {'ok': True, 'tasks': [self.subtask_status(sid, tasks[sid]) for sid in ids]}
+
+    async def stop_background_jobs(self):
+        for job in self.background_jobs.values():
+            if not job.done():
+                job.cancel()
+        if self.background_jobs:
+            await asyncio.gather(*self.background_jobs.values(), return_exceptions=True)
+            self.background_jobs.clear()
 
     def consume_search(self):
-        if self.searches >= self.max_searches:
-            raise BudgetExceeded('搜索预算用尽')
-        self.searches += 1
+        owner = self.parent or self
+        if owner.searches >= self.max_searches:
+            return False
+        owner.searches += 1
+        return True
 
     async def step(self, role, messages):
-        if self.calls >= self.max_calls:
+        owner = self.parent or self
+        if owner.calls >= self.max_calls:
             raise BudgetExceeded('模型调用预算用尽')
-        self.calls += 1
+        owner.calls += 1
+        call_number = owner.calls
+        self.execution['model_call_number'] = call_number
         started = time.monotonic()
         if self.durable_mode:
             self.save_execution()
         tools = tool_definitions(role)
         if role == 'coordinator' and self.authorized:
-            unavailable = {'request_confirmation'}
+            unavailable = {'request_confirmation', 'update_profile'}
             if any(self.user_text == '确认：' + item.get('text', '')
-                   for item in self.execution.get('research_confirmations', {}).values()):
+                   for item in self.execution.get('plan_confirmations', {}).values()):
                 unavailable.add('propose_memory')
             tools = [tool for tool in tools if tool['function']['name'] not in unavailable]
         try:
-            response = await self.client.chat.completions.create(messages=messages,
-                tools=tools, tool_choice='auto',
-                **request_options(self.settings, temperature=.15, max_tokens=3000))
+            options = request_options(self.settings, temperature=.15, max_tokens=3000)
+            if role == 'coordinator' and self.reply_event and self.stream_replies:
+                response = await self.stream_reply(messages, tools, options)
+            else:
+                response = await self.client.chat.completions.create(messages=messages,
+                    tools=tools, tool_choice='auto', **options)
         except Exception as exc:
             if self.durable_mode:
-                self.execution.setdefault('metrics', []).append({'step_id': f'model_{self.calls}',
+                owner.execution.setdefault('metrics', []).append({'step_id': f'model_{call_number}',
                     'role': role, 'kind': 'model', 'name': self.settings.model, 'ok': False,
                     'duration_ms': (time.monotonic() - started) * 1000,
                     'usage': {}, 'error_code': type(exc).__name__})
@@ -122,20 +205,82 @@ class MultiAgentRuntime(ResearchTools):
         usage = getattr(response, 'usage', None)
         usage = usage.model_dump() if hasattr(usage, 'model_dump') else {}
         if self.durable_mode:
-            self.execution.setdefault('metrics', []).append({'step_id': f'model_{self.calls}',
+            owner.execution.setdefault('metrics', []).append({'step_id': f'model_{call_number}',
                 'role': role, 'kind': 'model', 'name': self.settings.model, 'ok': True,
                 'duration_ms': (time.monotonic() - started) * 1000,
                 'usage': {k: usage.get(k, 0) for k in ('prompt_tokens', 'completion_tokens', 'total_tokens')}})
         message = response.choices[0].message
+        self.model_finish_reason = getattr(response.choices[0], 'finish_reason', None)
+        if self.durable_mode:
+            metric = owner.execution['metrics'][-1]
+            metric['finish_reason'] = self.model_finish_reason
+            metric['output_kind'] = ('tool_calls' if message.tool_calls else
+                                     'text' if (message.content or '').strip() else 'empty')
         messages.append(assistant_message(message))
         return message
 
+    async def stream_reply(self, messages, tools, options):
+        stream = await self.client.chat.completions.create(messages=messages, tools=tools,
+            tool_choice='auto', stream=True, stream_options={'include_usage': True}, **options)
+        content, reasoning, pending = [], [], []
+        calls = {}
+        finish_reason = usage = None
+        visible = False
+        last_emit = time.monotonic()
+        try:
+            async with stream:
+                async for chunk in stream:
+                    if chunk.usage is not None:
+                        usage = chunk.usage
+                    for choice in chunk.choices:
+                        delta = choice.delta
+                        finish_reason = choice.finish_reason or finish_reason
+                        if getattr(delta, 'reasoning_content', None):
+                            reasoning.append(delta.reasoning_content)
+                        if delta.tool_calls:
+                            if visible:
+                                self.reply_event('reply_reset', {})
+                                visible = False
+                            pending.clear()
+                            for part in delta.tool_calls:
+                                call = calls.setdefault(part.index, {'id': '', 'name': '', 'arguments': ''})
+                                call['id'] += part.id or ''
+                                if part.function:
+                                    call['name'] += part.function.name or ''
+                                    call['arguments'] += part.function.arguments or ''
+                        if delta.content:
+                            content.append(delta.content)
+                            if not calls:
+                                pending.append(delta.content)
+                                now = time.monotonic()
+                                if not visible or now - last_emit >= .12:
+                                    self.reply_event('reply_delta', {'text': ''.join(pending)})
+                                    pending.clear()
+                                    visible = True
+                                    last_emit = now
+            if pending and finish_reason == 'stop':
+                self.reply_event('reply_delta', {'text': ''.join(pending)})
+                visible = True
+            if visible and finish_reason != 'stop':
+                self.reply_event('reply_reset', {})
+        except Exception:
+            if visible:
+                self.reply_event('reply_reset', {})
+            raise
+        if finish_reason not in {'stop', 'tool_calls'} and calls:
+            raise ValueError('模型工具调用流未完整结束')
+        message = SimpleNamespace(content=''.join(content), reasoning_content=''.join(reasoning) or None,
+            tool_calls=[SimpleNamespace(id=call['id'], function=SimpleNamespace(
+                name=call['name'], arguments=call['arguments'])) for _, call in sorted(calls.items())])
+        return SimpleNamespace(usage=usage, choices=[SimpleNamespace(message=message, finish_reason=finish_reason)])
+
     async def tools(self, role, message, messages):
+        owner = self.parent or self
         terminal = None
         for call in message.tool_calls or []:
-            self.tool_calls += 1
-            if self.tool_calls > 48:
+            if owner.tool_calls >= 48:
                 raise BudgetExceeded('工具调用预算用尽')
+            owner.tool_calls += 1
             name = call.function.name
             try:
                 if terminal is not None:
@@ -145,15 +290,25 @@ class MultiAgentRuntime(ResearchTools):
                     if result.get('ok') is False:
                         pass
                     elif name == 'delegate_task':
-                        self.delegation = {**result, 'call_id': call.id}
-                        terminal = result['agent']
-                        # Fill placeholder, replace once specialist returns; tool-call pairing remains valid.
-                        result = {'status': 'running'}
+                        delegation = {**result, 'call_id': call.id}
+                        parallel_batch = sum(item['function']['name'] == 'delegate_task'
+                                             for item in self.execution.get('pending', [])) > 1
+                        if result['background'] or parallel_batch:
+                            sid = result['subtask_id']
+                            self.execution.setdefault('parallel_tasks', {})[sid] = {
+                                'delegation': delegation,
+                                'cursor': {'role': result['agent'], 'phase': 'model', 'observations': {}},
+                            }
+                            result = {'status': 'scheduled', 'subtask_id': sid, 'agent': result['agent']}
+                        else:
+                            self.delegation = delegation
+                            terminal = result['agent']
+                            result = {'status': 'running'}
                     elif name == 'query_candidates' and result.get('history_report'):
                         terminal = result['history_report']
                     elif name in {'submit_report', 'submit_plan'}:
                         terminal = result
-                    elif name in {'respond', 'request_confirmation'}:
+                    elif name == 'request_confirmation':
                         terminal = 'end'
             except (ValueError, ValidationError, KeyError, TypeError) as exc:
                 result = {'ok': False, 'error': str(exc)[:300]}
@@ -174,15 +329,14 @@ class MultiAgentRuntime(ResearchTools):
         prompt = (Path(__file__).parent / 'prompts' / f'{role}.md').read_text()
         data = {'memories': self.state['memories'], 'profile': effective_profile(self.state),
                 'profile_version': self.state['profile_version'],
-                'research_authorized': self.authorized, 'task': task}
+                'plan_authorized': self.authorized, 'task': task}
         if role == 'coordinator':
             if self.authorized:
-                prompt = ('本轮调查已获得用户确认。按已确认的范围推进，不要再次要求确认同一范围。'
-                          '初次委派招生调查时，若没有现有研究产物，省略 artifact_ids。'
+                prompt = ('本轮志愿表操作已获得用户确认。按已确认的制表范围推进。'
                           '用户点击确认不代表新增偏好。\n\n' + prompt)
-                data['approved_research'] = [
+                data['approved_plan'] = [
                     {'scope': item['text'], 'user_request': item.get('user_request')}
-                    for item in self.execution.get('research_confirmations', {}).values() if item.get('text')
+                    for item in self.execution.get('plan_confirmations', {}).values() if item.get('text')
                 ]
             data['artifacts'] = [{k: a.get(k) for k in ('artifact_id', 'role', 'profile_version', 'missing')}
                                  for a in self.state['artifacts'].values()][-30:]
@@ -192,6 +346,9 @@ class MultiAgentRuntime(ResearchTools):
         ex = self.execution
         role = ex.get('role', 'coordinator')
         ex.setdefault('reads', {})[role] = {'artifacts': sorted(self.read_ids), 'sources': sorted(self.read_source_ids)}
+        if self.parent:
+            self.parent.save_execution()
+            return
         ex.update(calls=self.calls, searches=self.searches, tool_calls=self.tool_calls,
                   authorized=self.authorized, delegation=self.delegation, reply=self.reply,
                   elapsed_seconds=self.base_elapsed + (time.monotonic() - self.started_at if self.started_at else 0))
@@ -221,23 +378,35 @@ class MultiAgentRuntime(ResearchTools):
 
     async def advance(self, graph_state):
         ex = self.execution
+        if not self.parent:
+            self.start_background_jobs()
         if ex['phase'] == 'history_plan_prepare':
             return await self.prepare_history_plan()
         role = ex['role']
         self.activate(role)
         messages = self.role_messages[role]
         if ex['phase'] == 'model':
+            if role == 'coordinator':
+                self.append_subtask_status(messages)
             if role != 'coordinator' and ex.get('specialist_calls', 0) >= 8:
                 self.finish_specialist({'status': 'failed', 'error': '子任务未在预算内交付产物'})
                 self.save_execution()
-                return {'next_role': 'continue'}
+                return {'next_role': 'end' if ex['phase'] == 'done' else 'continue'}
             if role != 'coordinator':
                 ex['specialist_calls'] = ex.get('specialist_calls', 0) + 1
             message = await self.step(role, messages)
             calls = assistant_message(message).get('tool_calls', [])
             ex.update(phase='tools' if calls else 'model', pending=calls, index=0, terminal=None)
+            if (not calls and role == 'coordinator'
+                    and self.model_finish_reason == 'stop' and (message.content or '').strip()):
+                self.reply = {'status': 'completed', 'text': message.content.strip()}
+                ex['phase'] = 'done'
+                self.save_execution()
+                return {'next_role': 'end'}
             if not calls:
-                messages.append({'role': 'user', 'content': '请调用角色工具交付结果或请求确认。'})
+                retry = ('请直接给出完整答复。如果还有操作要执行，请调用对应工具。'
+                         if role == 'coordinator' else '请调用角色工具交付研究成果。')
+                messages.append({'role': 'user', 'content': retry})
             self.save_execution()
             return {'next_role': 'continue'}
         call = ex['pending'][ex['index']]
@@ -255,7 +424,9 @@ class MultiAgentRuntime(ResearchTools):
                 ex['terminal'] = terminal
         ex.setdefault('observations', {}).setdefault(role, []).append(
             {'tool': call['function']['name'], 'call_id': call['id'], 'result': result})
-        ex.setdefault('metrics', []).append({'step_id': f"tool_{self.calls}_{ex['index']}",
+        owner = self.parent or self
+        call_number = ex.get('model_call_number', owner.calls)
+        owner.execution.setdefault('metrics', []).append({'step_id': f"tool_{call_number}_{ex['index']}",
             'role': role, 'kind': 'tool', 'name': call['function']['name'], 'ok': result.get('ok', True),
             'duration_ms': (time.monotonic() - started) * 1000, 'usage': {},
             'error_code': None if result.get('ok', True) else 'tool_rejected'})
@@ -285,6 +456,10 @@ class MultiAgentRuntime(ResearchTools):
             subtask['status'] = 'completed' if result.get('artifact_id') else 'failed'
             subtask['output_artifact_ids'] = [result['artifact_id']] if result.get('artifact_id') else []
             subtask['error'] = result.get('error')
+        if self.parent:
+            self.parent.execution['parallel_tasks'][self.delegation['subtask_id']]['result'] = result
+            self.execution['phase'] = 'done'
+            return
         if self.execution.get('history_plan') and self.delegation.get('call_id') == 'selected_history_plan':
             artifact = self.state['artifacts'].get(result.get('artifact_id'), {})
             if 'rows' in artifact:
@@ -360,7 +535,11 @@ class MultiAgentRuntime(ResearchTools):
             self.calls = self.execution.get('calls', 0)
             self.searches = self.execution.get('searches', 0)
             self.tool_calls = self.execution.get('tool_calls', 0)
-            self.authorized = self.execution.get('authorized', False)
+            legacy_confirmations = self.execution.pop('research_confirmations', {})
+            self.execution.setdefault('plan_confirmations', {
+                cid: {**item, 'kind': 'plan'} for cid, item in legacy_confirmations.items() if item.get('history_plan')
+            })
+            self.authorized = self.execution.get('authorized', False) and bool(self.execution['plan_confirmations'])
             self.history_candidate_id = self.execution.get('history_candidate_id')
             self.history_plan = bool(self.execution.get('history_plan'))
             self.delegation = self.execution.get('delegation')
@@ -377,7 +556,7 @@ class MultiAgentRuntime(ResearchTools):
             confirmations = []
             for cid in confirmed_ids:
                 pending = self.state['pending'].get(cid)
-                if not pending:
+                if not pending or pending['kind'] not in {'hard', 'plan'}:
                     raise ValueError('确认项不存在或已使用')
                 if pending['kind'] == 'hard' and pending.get('profile_version', self.state['profile_version']) != self.state['profile_version']:
                     raise ValueError('硬约束提案已过期，请重新提出')
@@ -387,18 +566,16 @@ class MultiAgentRuntime(ResearchTools):
                 raise ValueError('不能同时确认互相冲突的预算提案')
             history_references = {p.get('history_candidate_id') for _, p in confirmations} - {None}
             if len(history_references) > 1:
-                raise ValueError('不同历史候选的调查请分别确认')
+                raise ValueError('不同历史候选的志愿草案请分别确认')
             resulting_version = self.state['profile_version'] + sum(p['kind'] == 'hard' for _, p in confirmations)
-            if any(p['kind'] == 'research' and p['profile_version'] != resulting_version for _, p in confirmations):
-                raise ValueError('画像已变化，请重新确认调查范围')
+            if any(p['kind'] == 'plan' and p['profile_version'] != resulting_version for _, p in confirmations):
+                raise ValueError('画像已变化，请重新确认志愿表范围')
             for cid, pending in confirmations:
                 if pending['kind'] == 'hard':
                     self.state['memories'].append({**pending, 'confirmed': True})
                     self.state['profile_version'] += 1
             for cid, pending in confirmations:
-                if pending['kind'] == 'research':
-                    if pending['profile_version'] != self.state['profile_version']:
-                        raise ValueError('画像已变化，请重新确认调查范围')
+                if pending['kind'] == 'plan':
                     self.authorized = True
                     self.history_candidate_id = pending.get('history_candidate_id') or self.history_candidate_id
                     self.history_plan = bool(pending.get('history_plan')) or self.history_plan
@@ -411,8 +588,8 @@ class MultiAgentRuntime(ResearchTools):
                     if self.authorized:
                         self.execution['phase'] = 'history_plan_prepare'
             if self.authorized:
-                self.execution['research_confirmations'] = {
-                    cid: pending for cid, pending in confirmations if pending['kind'] == 'research'
+                self.execution['plan_confirmations'] = {
+                    cid: pending for cid, pending in confirmations if pending['kind'] == 'plan'
                 }
             self.messages = self.context('coordinator') + self.state['conversation'][-20:]
             self.messages.append({'role': 'user', 'content': text})
@@ -422,7 +599,8 @@ class MultiAgentRuntime(ResearchTools):
         try:
             if own_client:
                 self.client = create_client(self.settings)
-            remaining = 300 - self.base_elapsed
+                self.stream_replies = True
+            remaining = RUN_TIMEOUT_SECONDS - self.base_elapsed
             if remaining <= 0:
                 raise BudgetExceeded('总执行时间已耗尽')
             async with asyncio.timeout(remaining):
@@ -442,6 +620,7 @@ class MultiAgentRuntime(ResearchTools):
         except Exception:
             self.reply = {'status': 'failed', 'text': '本轮模型或执行服务不可用，未完成调查。'}
         finally:
+            await self.stop_background_jobs()
             if own_client and self.client is not None:
                 try:
                     await self.client.close()
@@ -450,6 +629,10 @@ class MultiAgentRuntime(ResearchTools):
                 self.client = None
         if self.reply is None:
             self.reply = {'status': 'failed', 'text': '执行未交付最终回答。'}
+        for sid, item in self.execution.get('parallel_tasks', {}).items():
+            if 'result' not in item:
+                item['result'] = {'status': 'cancelled', 'error': '主任务已结束，子任务未完成'}
+                self.state['subtasks'][sid].update(**item['result'])
         if not self.execution.get('conversation_saved'):
             self.state['conversation'].extend([{'role': 'user', 'content': text},
                 {'role': 'assistant', 'content': self.reply['text']}])

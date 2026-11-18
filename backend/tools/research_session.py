@@ -1,5 +1,6 @@
 """Session-scoped v2 tools shared by the bounded multi-role runtime."""
 import asyncio
+import json
 import time
 from copy import deepcopy
 from uuid import uuid4
@@ -153,13 +154,45 @@ class ResearchTools:
     async def execute(self, role, name, raw):
         if name not in PERMISSIONS.get(role, set()):
             raise ValueError('该角色无权调用此工具')
+        if name == 'update_profile' and isinstance(raw, dict) and isinstance(raw.get('selected_subjects'), str):
+            try:
+                subjects = json.loads(raw['selected_subjects'])
+            except ValueError:
+                raise ValueError('selected_subjects 请提供科目数组，例如 ["物理", "化学", "生物"]') from None
+            raw = {**raw, 'selected_subjects': subjects}
         args = SCHEMAS[name].model_validate(raw).model_dump()
+        if name == 'wait_tasks':
+            return await self.wait_tasks(args['subtask_ids'], args['mode'])
+        if name in {'update_profile', 'propose_memory'} and self.has_pending_subtasks():
+            raise ValueError('并行研究正在使用当前考生条件。请在研究结束后更新画像或记忆')
+        if name == 'update_profile':
+            if not self.state.get('uses_account_profile', True):
+                raise ValueError('本对话使用导入画像，请在账号画像对话中更新')
+            if self.authorized:
+                raise ValueError('本轮志愿表操作已经获得授权，请另发一条消息修改条件')
+            quote = args.pop('quote').strip()
+            if not quote or quote not in self.user_text:
+                raise ValueError('画像更新必须引用本轮用户原话')
+            changes = {key: value for key, value in args.items() if value is not None}
+            original = self.state.get('profile', {})
+            basic = original.get('basic_info', {})
+            updated = {**basic, **changes}
+            subject = {'物理类': '物理', '历史类': '历史'}.get(updated.get('subject_type'))
+            subjects = updated.get('selected_subjects') or []
+            if subject and subjects and (subject not in subjects or {'物理', '历史'}.issubset(subjects)):
+                raise ValueError('科类与已保存的选科冲突，请核实后同时更新')
+            if updated != basic:
+                self.state['profile'] = {**original, 'basic_info': updated}
+                self.state['profile_version'] += 1
+                self.execution['account_profile_updated'] = True
+            return {'ok': True, 'changed': updated != basic, 'basic_info': updated,
+                    'profile_version': self.state['profile_version']}
         if name == 'get_profile':
             profile = effective_profile(self.state)
             missing = [key for key in ('province', 'subject_type', 'province_rank', 'target_year')
                        if not profile.get('basic_info', {}).get(key)]
             return {'ok': True, 'profile': profile, 'memories': deepcopy(self.state['memories']),
-                'profile_version': self.state['profile_version'], 'research_authorized': self.authorized,
+                'profile_version': self.state['profile_version'], 'plan_authorized': self.authorized,
                 'missing': missing, 'unverified': ['具体选科资格', '当年计划与章程', '学费预算']}
         if name == 'list_artifacts':
             items = []
@@ -199,9 +232,9 @@ class ResearchTools:
                 'ordering': 'input_order', 'warning': '比较不代表推荐顺序或当年报考资格'}
         if name == 'request_confirmation':
             if self.authorized:
-                raise ValueError('本轮已有调查授权。请按已确认范围执行，新增范围需另起一轮。')
+                raise ValueError('本轮已有志愿表授权。请按已确认范围执行，新增范围需另起一轮。')
             cid = 'confirm_' + uuid4().hex
-            self.state['pending'][cid] = {'kind': 'research', 'text': args['text'],
+            self.state['pending'][cid] = {'kind': 'plan', 'text': args['text'],
                 'user_request': self.user_text,
                 'profile_version': self.state['profile_version']}
             if self.history_candidate_id:
@@ -209,9 +242,6 @@ class ResearchTools:
                 if self.history_plan:
                     self.state['pending'][cid]['history_plan'] = True
             self.reply = {'status': 'waiting', 'text': args['text'], 'confirmation_id': cid}
-            return self.reply
-        if name == 'respond':
-            self.reply = {'status': 'completed', **args}
             return self.reply
         if name == 'propose_memory':
             if args['quote'] not in self.user_text:
@@ -237,10 +267,13 @@ class ResearchTools:
                 self.state['profile_version'] += 1
                 self.authorized = False
             return {'recorded': not hard, 'pending_confirmation': hard, 'memory': deepcopy(entry),
-                    'profile_version': self.state['profile_version'], 'research_authorized': self.authorized}
+                    'profile_version': self.state['profile_version'], 'plan_authorized': self.authorized}
         if name == 'delegate_task':
-            if args['agent'] in {'admissions', 'planner'} and not self.authorized:
-                raise ValueError('本轮调查/表格更新尚未经用户确认')
+            if any(item['delegation']['agent'] == args['agent'] and 'result' not in item
+                   for item in self.execution.get('parallel_tasks', {}).values()):
+                raise ValueError('该角色已有并行任务，请先等待其结果')
+            if args['agent'] == 'planner' and not self.authorized:
+                raise ValueError('生成/更新志愿表尚未经用户确认')
             artifacts = [self.current_artifact(aid) for aid in args['artifact_ids']]
             if args['agent'] == 'planner' and not any(
                     item['role'] == 'admissions' and item.get('candidate_sources') for item in artifacts):
@@ -268,16 +301,14 @@ class ResearchTools:
             return args
         if name == 'search_sources':
             query = public_query(args['query'])
-            if role == 'admissions' and not self.authorized:
-                raise ValueError('院校调查未授权')
-            self.consume_search()
+            if not self.consume_search():
+                return {'ok': False, 'error': 'search_budget_exhausted', 'sources': [],
+                        'next_step': '使用已取得的资料完成答复或提交报告，列明尚未核实的内容。'}
             result = await self.search(query)
             if result.get('ok'):
                 self.store_sources(result.get('sources', []))
             return result
         if name == 'query_candidates':
-            if not self.authorized:
-                raise ValueError('院校调查未授权')
             basic = effective_profile(self.state).get('basic_info', {})
             if basic.get('province'):
                 args = {**args, 'province': basic['province']}
@@ -326,6 +357,8 @@ class ResearchTools:
             validation = self.validate_plan(args)
             if name == 'validate_plan':
                 return validation
+            if not self.authorized:
+                return {'ok': False, 'error': '生成/更新志愿表尚未经用户确认', 'validation': validation}
             plan_id, review_id = 'artifact_' + uuid4().hex, 'artifact_' + uuid4().hex
             review = review_plan(self.state, args, validation, plan_id, review_id)
             self.artifact('reviewer', review, review_id)

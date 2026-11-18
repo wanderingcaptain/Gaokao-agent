@@ -15,7 +15,8 @@ from services.auth_service import get_current_user
 from services.run_store import encode, load_state, save_state, public_run, event, record_outcome, TERMINAL
 from services.run_worker import RunWorker
 from services import knowledge
-from agents.runtime import MultiAgentRuntime, new_state
+from agents.runtime import MultiAgentRuntime, RUN_TIMEOUT_SECONDS, new_state
+from agents.schemas import normalize_subjects
 from agents.research import query_history
 from tools.risk import city_name
 
@@ -60,11 +61,7 @@ class Basic(Input):
     @field_validator('selected_subjects')
     @classmethod
     def subjects(cls, value):
-        allowed = {'物理', '历史', '化学', '生物', '地理', '政治', '思想政治'}
-        normalized = [s.replace('思想政治', '政治') for s in value]
-        if len(normalized) != len(set(normalized)) or any(s not in allowed for s in value):
-            raise ValueError('选科必须是无重复的有效科目')
-        return normalized
+        return normalize_subjects(value)
 
 
 class Constraints(Input):
@@ -255,7 +252,7 @@ async def message(sid: str, body: Message, response: Response, wait: bool = Fals
                 raise HTTPException(422, '确认项已使用或过期，请查看当前确认项')
             confirmed_candidates = {state['pending'][cid].get('history_candidate_id') for cid in body.confirmed_ids}
             if len(confirmed_candidates - {None}) > 1:
-                raise HTTPException(422, '不同历史候选的调查请分别确认')
+                raise HTTPException(422, '不同历史候选的志愿草案请分别确认')
             if row.active_request_id:
                 raise HTTPException(409, '会话已有活动请求')
             rid = uuid4().hex
@@ -267,7 +264,7 @@ async def message(sid: str, body: Message, response: Response, wait: bool = Fals
         db.commit()
     ensure_worker()
     if wait:  # Explicit compatibility/testing option; the UI always uses asynchronous submission.
-        deadline = time.monotonic() + 310
+        deadline = time.monotonic() + RUN_TIMEOUT_SECONDS + 10
         while time.monotonic() < deadline:
             with SessionLocal() as db:
                 run = owned_run(db, rid, user.id)

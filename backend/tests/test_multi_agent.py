@@ -29,6 +29,8 @@ class ScriptClient:
     async def create(self, **kwargs):
         self.requests.append(copy.deepcopy(kwargs))
         entry = next(self.script)
+        if isinstance(entry, str):
+            return NS(choices=[NS(message=NS(content=entry, tool_calls=None), finish_reason='stop')])
         name, args = entry() if callable(entry) else entry
         call = NS(id=f'call{len(self.requests)}', function=NS(name=name, arguments=json.dumps(args)))
         return NS(choices=[NS(message=NS(content='', tool_calls=[call]))])
@@ -42,9 +44,41 @@ class RuntimeTests(unittest.TestCase):
     def runtime(self, state, script=(), **kwargs):
         return MultiAgentRuntime(state, client=ScriptClient(script), settings=SETTINGS, **kwargs)
 
+    def test_coordinator_plain_text_after_profile_lookup_finishes_in_two_calls(self):
+        state = new_state()
+        reply = '结构化画像还缺少省份和位次。'
+        runtime = self.runtime(state, [('get_profile', {}), reply])
+        self.assertEqual(asyncio.run(runtime.run('核对考生条件')), {'status': 'completed', 'text': reply})
+        self.assertEqual(len(runtime.client.requests), 2)
+        self.assertEqual(runtime.execution['metrics'][-1]['output_kind'], 'text')
+        self.assertEqual(state['conversation'][-1]['content'], reply)
+
+    def test_empty_model_response_still_requests_delivery(self):
+        runtime = self.runtime(new_state(), [' ', '请补充省位次。'])
+        self.assertEqual(asyncio.run(runtime.run('核对考生条件'))['text'], '请补充省位次。')
+        self.assertEqual(runtime.execution['metrics'][0]['output_kind'], 'empty')
+        self.assertIn('请直接给出完整答复', runtime.client.requests[1]['messages'][-1]['content'])
+
+    def test_search_limit_does_not_discard_sources_or_abort_reply(self):
+        searches = []
+        async def search(query):
+            searches.append(query)
+            return {'ok': True, 'sources': [{'source_id': 'web1', 'text': '2026年学费5500元'}]}
+        runtime = self.runtime(new_state(), [
+            ('search_sources', {'query': '本科招生章程学费'}),
+            ('search_sources', {'query': '学校收费公示'}),
+            '按已找到的2026年资料，学费为5500元。',
+        ], search=search, max_searches=1)
+        reply = asyncio.run(runtime.run('查本科每年的学费'))
+        self.assertEqual(reply['status'], 'completed')
+        self.assertEqual(searches, ['本科招生章程学费'])
+        self.assertIn('web1', runtime.state['sources'])
+        messages = runtime.client.requests[-1]['messages']
+        self.assertEqual(json.loads(messages[-1]['content'])['error'], 'search_budget_exhausted')
+
     def test_four_agents_and_artifact_return_loop(self):
         state = new_state()
-        state['pending']['approval'] = {'kind': 'research', 'profile_version': 1}
+        state['pending']['approval'] = {'kind': 'plan', 'profile_version': 1}
         def latest(role):
             return next(aid for aid, a in state['artifacts'].items() if a['role'] == role)
         async def search(query):
@@ -66,7 +100,7 @@ class RuntimeTests(unittest.TestCase):
             ('read_sources', {'source_ids': ['web1']}),
             ('submit_plan', {'strategy': '优先兴趣，再参考历史位次', 'rows': [{
                 'candidate_id': 1, 'reason': '匹配兴趣', 'tradeoffs': '资格待核实', 'source_ids': ['db1', 'web1']}]}),
-            ('respond', {'text': '已生成测试草案，资格仍待核实。'})]
+            '已生成测试草案，资格仍待核实。']
         runtime = self.runtime(state, script, search=search, query=query)
         reply = asyncio.run(runtime.run('开始调查', ['approval']))
         self.assertEqual(reply['status'], 'completed')
@@ -81,23 +115,23 @@ class RuntimeTests(unittest.TestCase):
     def test_confirmation_not_model_grant(self):
         state = new_state()
         runtime = self.runtime(state, [
-            ('delegate_task', {'agent': 'admissions', 'goal': '未经确认查学校'}),
-            ('request_confirmation', {'text': '是否开始选校调查？'})])
-        reply = asyncio.run(runtime.run('我喜欢计算机'))
+            ('delegate_task', {'agent': 'planner', 'goal': '未经确认生成志愿表'}),
+            ('request_confirmation', {'text': '是否生成计算机类志愿表？'})])
+        reply = asyncio.run(runtime.run('请生成计算机类志愿表'))
         self.assertEqual(reply['status'], 'waiting')
         self.assertFalse(state['trace'][0]['ok'])
         self.assertEqual(len(state['artifacts']), 0)
-        followup = self.runtime(state, [('request_confirmation', {'text': '重复确认'}), ('respond', {'text': '收到确认。'})])
-        asyncio.run(followup.run('确认：是否开始选校调查？', [reply['confirmation_id']]))
+        followup = self.runtime(state, [('request_confirmation', {'text': '重复确认'}), '收到确认。'])
+        asyncio.run(followup.run('确认：是否生成计算机类志愿表？', [reply['confirmation_id']]))
         self.assertTrue(followup.authorized)
         self.assertNotIn(reply['confirmation_id'], state['pending'])
         context = followup.client.requests[0]['messages']
-        self.assertIn('本轮调查已获得用户确认', context[0]['content'])
-        self.assertEqual(json.loads(context[1]['content'])['approved_research'],
-                         [{'scope': '是否开始选校调查？', 'user_request': '我喜欢计算机'}])
+        self.assertIn('本轮志愿表操作已获得用户确认', context[0]['content'])
+        self.assertEqual(json.loads(context[1]['content'])['approved_plan'],
+                         [{'scope': '是否生成计算机类志愿表？', 'user_request': '请生成计算机类志愿表'}])
         exposed = {tool['function']['name'] for tool in followup.client.requests[0]['tools']}
         self.assertFalse({'request_confirmation', 'propose_memory'} & exposed)
-        self.assertFalse(state['trace'][-2]['ok'])
+        self.assertFalse(state['trace'][-1]['ok'])
         self.assertEqual(state['pending'], {})
 
     def test_permissions_and_fabricated_sources(self):
@@ -118,25 +152,23 @@ class RuntimeTests(unittest.TestCase):
             asyncio.run(runtime.execute('coordinator', 'delegate_task', {'agent': 'planner', 'goal': '生成志愿草案'}))
         self.assertEqual(runtime.state.get('subtasks', {}), {})
 
-    def test_history_reference_survives_confirmation_and_uses_exact_candidate(self):
+    def test_history_research_uses_exact_candidate_without_confirmation(self):
         state = new_state()
-        first = self.runtime(state, [('request_confirmation', {'text': '调查选定候选？'})])
-        first.history_candidate_id = 1
-        reply = asyncio.run(first.run('请研究此历史候选'))
-        approval = reply['confirmation_id']
-        self.assertEqual(state['pending'][approval]['history_candidate_id'], 1)
         queries = []
 
         def query(**kwargs):
             queries.append(kwargs)
             return {'ok': True, 'candidates': [candidate()]}
 
-        second = self.runtime(state, [
+        runtime = self.runtime(state, [
             ('delegate_task', {'agent': 'admissions', 'goal': '查选定候选'}),
             ('query_candidates', {'school': '误填的筛选条件'}),
-            ('respond', {'text': '已保存招生报告'}),
+            '已保存招生报告',
         ], query=query)
-        asyncio.run(second.run('确认：调查选定候选？', [approval]))
+        runtime.history_candidate_id = 1
+        self.assertEqual(asyncio.run(runtime.run('请研究此历史候选'))['status'], 'completed')
+        self.assertFalse(runtime.authorized)
+        self.assertEqual(state['pending'], {})
         self.assertEqual(queries, [{'history_candidate_id': 1, 'province': None, 'subject_type': '', 'limit': 1}])
         self.assertEqual(next(iter(state['artifacts'].values()))['source_ids'], ['db1'])
 
@@ -173,7 +205,7 @@ class RuntimeTests(unittest.TestCase):
             return item['memory']['id']
         mid = asyncio.run(check())
         old = runtime.artifact('major_research', {'findings': '旧报告'})['artifact_id']
-        followup = self.runtime(state, [('respond', {'text': '已确认排除广州。'})])
+        followup = self.runtime(state, ['已确认排除广州。'])
         asyncio.run(followup.run('确认', [mid]))
         self.assertEqual(state['profile_version'], 2)
         with self.assertRaises(ValueError):
@@ -223,7 +255,7 @@ class ApiTests(unittest.TestCase):
         original = MultiAgentRuntime
         def runtime(state, **kwargs):
             return original(state, settings=SETTINGS,
-                client=ScriptClient([('respond', {'text': '你好，我们先探索兴趣。'})]), **kwargs)
+                client=ScriptClient(['你好，我们先探索兴趣。']), **kwargs)
         url = f'/api/v2/agent/sessions/{sid}'
         payload = {'request_id': 'r1', 'text': '你好'}
         with patch('routers.multi_agent.MultiAgentRuntime', side_effect=runtime):
@@ -251,7 +283,25 @@ class ApiTests(unittest.TestCase):
             migrate(db)
         self.assertFalse(self.client.get(url).json()['running'])
 
-    def test_confirmation_research_validation_repair_and_plan_persist_through_api(self):
+    def test_legacy_investigation_confirmation_cannot_authorize_plan(self):
+        sid = self.client.post('/api/v2/agent/sessions', json={}).json()['id']
+        url = f'/api/v2/agent/sessions/{sid}'
+        with self.sessions.begin() as db:
+            row = db.get(MultiAgentSession, sid)
+            state = json.loads(row.state_json)
+            state['pending'] = {
+                'old_research': {'kind': 'research', 'text': '调查院校？', 'profile_version': 1},
+                'old_plan': {'kind': 'research', 'text': '拟志愿草案？', 'profile_version': 1,
+                             'history_plan': True, 'history_candidate_id': 1},
+            }
+            row.state_json = json.dumps(state)
+        pending = self.client.get(url).json()['state']['pending']
+        self.assertNotIn('old_research', pending)
+        self.assertEqual(pending['old_plan']['kind'], 'plan')
+        self.assertEqual(self.client.post(url + '/messages', json={
+            'request_id': 'old', 'text': '确认', 'confirmed_ids': ['old_research']}).status_code, 422)
+
+    def test_research_then_plan_confirmation_and_repair_through_api(self):
         with self.sessions() as db:
             db.add(University(university_id='u1', name='测试大学', province='广东', city='广州', university_type='普通'))
             for year in (2024, 2025, 2026):
@@ -261,7 +311,7 @@ class ApiTests(unittest.TestCase):
         sid = self.client.post('/api/v2/agent/sessions', json={}).json()['id']
         url = f'/api/v2/agent/sessions/{sid}'
         original = MultiAgentRuntime
-        scripts = iter(['confirmation', 'research'])
+        scripts = iter(['research', 'confirmation', 'plan'])
         def runtime(state, **kwargs):
             stage = next(scripts)
             def report_id():
@@ -271,21 +321,37 @@ class ApiTests(unittest.TestCase):
                 return {'strategy': '参考历史，资格未知', 'rows': [{'candidate_id': c['candidate_id'],
                     'reason': '兴趣匹配', 'tradeoffs': '未核实当年资格',
                     'source_ids': [c['source_id'] if valid else 'fabricated']}]}
-            script = [('request_confirmation', {'text': '开始院校调查？'})] if stage == 'confirmation' else [
+            research = [
                 ('delegate_task', {'agent': 'admissions', 'goal': '调查计算机'}),
                 ('query_candidates', {'major': '计算机', 'limit': 1}),
+                ('search_sources', {'query': '测试大学计算机招生章程'}),
                 lambda: ('submit_report', {'findings': '发现一所学校，资格待核实',
                     'source_ids': [c['source_id'] for c in state['candidates'].values()], 'missing': ['当年资格']}),
+                '已完成院校调查。',
+            ]
+            confirmation = [('request_confirmation', {'text': '生成计算机类志愿表？'})]
+            plan = [
                 lambda: ('delegate_task', {'agent': 'planner', 'goal': '生成测试方案', 'artifact_ids': [report_id()]}),
                 lambda: ('read_artifact', {'artifact_id': report_id()}),
                 lambda: ('validate_plan', plan_args(False)),
                 lambda: ('submit_plan', plan_args(False)),
                 lambda: ('submit_plan', plan_args()),
-                ('respond', {'text': '草案已保存，资格需要继续核实。'})]
-            return original(state, settings=SETTINGS, client=ScriptClient(script), **kwargs)
+                '草案已保存，资格需要继续核实。']
+            async def search(query):
+                return {'ok': True, 'sources': [{'source_id': 'web_test', 'text': '模拟招生章程摘要'}]}
+            script = {'research': research, 'confirmation': confirmation, 'plan': plan}[stage]
+            return original(state, settings=SETTINGS, client=ScriptClient(script), search=search, **kwargs)
         with patch('routers.multi_agent.MultiAgentRuntime', side_effect=runtime), \
              patch('agents.research.SessionLocal', self.sessions):
-            waiting = self.client.post(url + '/messages?wait=true', json={'request_id': 'one', 'text': '研究计算机'}).json()
+            researched = self.client.post(url + '/messages?wait=true', json={
+                'request_id': 'research', 'text': '调查计算机类院校和招生章程'}).json()
+            self.assertEqual(researched['status'], 'completed')
+            research_state = self.client.get(url).json()['state']
+            self.assertEqual(research_state['pending'], {})
+            self.assertEqual(research_state['plans'], [])
+            self.assertIn('web_test', research_state['sources'])
+            waiting = self.client.post(url + '/messages?wait=true', json={
+                'request_id': 'one', 'text': '根据调查结果生成志愿表'}).json()
             self.assertEqual(waiting['status'], 'waiting')
             body = {'request_id': 'two', 'text': '确认', 'confirmed_ids': [waiting['confirmation_id']]}
             completed = self.client.post(url + '/messages?wait=true', json=body)

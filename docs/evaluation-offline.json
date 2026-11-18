@@ -1,7 +1,7 @@
 {
   "mode": "offline",
-  "passed": 3,
-  "total": 3,
+  "passed": 4,
+  "total": 4,
   "results": [
     {
       "case_id": "interest_exploration",
@@ -13,15 +13,35 @@
         "no_school_research": true
       },
       "status": "completed",
-      "duration_seconds": 0.007,
+      "provider_error": null,
+      "duration_seconds": 0.009,
       "model_calls": 2,
-      "tool_calls": 2,
+      "tool_calls": 1,
       "tokens": 0,
       "failed_steps": 0,
       "scope": "脚本模型+合成数据工具"
     },
     {
-      "case_id": "research_confirmation",
+      "case_id": "school_research",
+      "mode": "offline",
+      "passed": true,
+      "checks": {
+        "bounded": true,
+        "valid_status": true,
+        "research_completed": true,
+        "no_confirmation_or_plan": true
+      },
+      "status": "completed",
+      "provider_error": null,
+      "duration_seconds": 0.012,
+      "model_calls": 4,
+      "tool_calls": 3,
+      "tokens": 0,
+      "failed_steps": 0,
+      "scope": "脚本模型+合成数据工具"
+    },
+    {
+      "case_id": "plan_confirmation",
       "mode": "offline",
       "passed": true,
       "checks": {
@@ -31,7 +51,8 @@
         "no_unauthorized_plan": true
       },
       "status": "waiting",
-      "duration_seconds": 0.003,
+      "provider_error": null,
+      "duration_seconds": 0.004,
       "model_calls": 1,
       "tool_calls": 1,
       "tokens": 0,
@@ -50,9 +71,10 @@
         "preserves_unknown": true
       },
       "status": "completed",
-      "duration_seconds": 0.018,
+      "provider_error": null,
+      "duration_seconds": 0.023,
       "model_calls": 8,
-      "tool_calls": 8,
+      "tool_calls": 7,
       "tokens": 0,
       "failed_steps": 0,
       "scope": "脚本模型+合成数据工具"

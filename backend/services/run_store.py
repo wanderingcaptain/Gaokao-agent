@@ -18,6 +18,15 @@ def encode(value):
 def load_state(db, session):
     state = json.loads(session.state_json)
     state['session_id'] = session.id
+    pending = state.setdefault('pending', {})
+    # The old kind covered both investigation and plans. Only the explicit
+    # plan action for a selected candidate had an unambiguous plan marker.
+    for cid, item in list(pending.items()):
+        if item.get('kind') == 'research':
+            if item.get('history_plan'):
+                item['kind'] = 'plan'
+            else:
+                del pending[cid]
     state.setdefault('sources', {})
     state.setdefault('source_versions', {})
     state.setdefault('artifacts', {})
@@ -84,11 +93,11 @@ def public_run(run):
 def record_outcome(db, run, session, result):
     cursor = json.loads(run.checkpoint_json)
     # Reoffer the same scoped confirmation if the provider failed before any
-    # successful model call. No research work was performed in that case.
+    # successful model call. No plan was generated in that case.
     confirmations = {}
     if result.get('provider_error') and not any(
             step['kind'] == 'model' and step['ok'] for step in cursor.get('metrics', [])):
-        confirmations = cursor.get('research_confirmations', {})
+        confirmations = cursor.get('plan_confirmations', {})
     if confirmations or not cursor.get('conversation_saved'):
         state = load_state(db, session)
         for cid, confirmation in confirmations.items():

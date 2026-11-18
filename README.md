@@ -68,7 +68,7 @@ v2 已补齐 16 个工具，包含来源读取、候选详情、历史位次分�
 完整权限、参数、数据口径与测试说明见 [工具清单](docs/tools.md)。
 v1 历史年份按省份/科类实际最近三年查询，不再固定为 2023–2025。
 
-每轮最多 24 次模型决策、48 次工具执行、5 分钟；单次模型请求超时 60 秒。
+每轮最多 24 次模型决策、48 次工具执行、15 分钟；单次模型请求超时 60 秒。
 AGENT_MAX_STEPS 和 AGENT_PAGE_SIZE 可配置。超过预算或模型失败时降级为规则备选，
 不表示已经满足用户个性化目标。没有候选且无法追问时返回 insufficient_data。
 任务终态区分 completed、waiting、degraded、insufficient_data、failed、cancelled。
@@ -89,7 +89,20 @@ ollama pull qwen3:4b
 
 ## 验证
 
-项目根目录运行：
+真实模型评测和 Chrome 端到端验收使用 `backend/.env` 中已有的千问 API 配置。在项目根目录运行：
+
+```bash
+LLM_PROVIDER=qwen PYTHONPATH=backend .venv/bin/python -m scripts.evaluate_agent --mode live
+LLM_PROVIDER=qwen TAVILY_API_KEY='' GAOKAO_TEST_BROWSER=chrome npm run test:browser -- --live
+```
+
+只验收公开学费查询时，使用 `backend/.env` 中已有的 Tavily 配置：
+
+```bash
+LLM_PROVIDER=qwen GAOKAO_TEST_BROWSER=chrome npm run test:browser -- --live --public-fact
+```
+
+Chrome 验收在隔离库中导入历史快照，验证志愿草案确认、方案来源和下载。单元测试和脚本模型回归用于快速检查：
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=backend .venv/bin/python -B -m unittest discover -s backend/tests -v
@@ -99,10 +112,8 @@ npx playwright install chromium
 npm run test:browser
 ```
 
-已有 Chrome 时可用 `GAOKAO_TEST_BROWSER=chrome npm run test:browser`。浏览器测试使用隔离数据库和脚本模型，覆盖注册登录、
+已有 Chrome 时，脚本模型回归也可用 `GAOKAO_TEST_BROWSER=chrome npm run test:browser`。该回归使用隔离数据库，覆盖注册登录、
 画像、录取查询及对照、断连重试、确认、报告下载、记忆管理、取消、归档、用户隔离和移动端。
-配置真实模型后，运行 `npm run test:browser -- --live` 可在隔离库中导入历史快照，并验证真实调查确认、方案来源和下载。
-该命令会调用配置的模型网关。
 本机真实数据和供应商探测结果见 [工作台验收记录](docs/workbench-acceptance.md)。
 
 页面样式已编译到 frontend/styles.css，不依赖 Tailwind 在线 CDN。

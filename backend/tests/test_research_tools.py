@@ -14,7 +14,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from agents.research import query_history, search_web, public_query
-from agents.runtime import MultiAgentRuntime, new_state, BudgetExceeded
+from agents.runtime import MultiAgentRuntime, new_state
 from agents.schemas import SCHEMAS, PERMISSIONS, tool_definitions
 from database.models import Base, University, AdmissionRecord
 from tools.planning import historical_risk
@@ -62,13 +62,12 @@ class ResearchToolTests(unittest.IsolatedAsyncioTestCase):
             exercised.add(name)
             return result
         await call('coordinator', 'get_profile', {})
-        rt.user_text = '喜欢数学'
+        rt.user_text = '喜欢数学，选科物理化学生物'
+        await call('coordinator', 'update_profile', {'quote': '选科物理化学生物',
+            'selected_subjects': ['物理', '化学', '生物']})
         await call('coordinator', 'propose_memory', {'kind': 'soft', 'field': 'interest',
             'value': '数学', 'quote': '喜欢数学'})
-        approval = await call('coordinator', 'request_confirmation', {'text': '开始研究院校？'})
-        self.assertIn(approval['confirmation_id'], rt.state['pending'])
-        rt.authorized = True
-        await call('coordinator', 'delegate_task', {'agent': 'admissions', 'goal': '调查专业'})
+        delegation = await call('coordinator', 'delegate_task', {'agent': 'admissions', 'goal': '调查专业'})
         async def search(query):
             return {'ok': True, 'sources': [{'source_id': 'web1', 'text': '培养课程'}]}
         rt.search = search
@@ -77,6 +76,10 @@ class ResearchToolTests(unittest.IsolatedAsyncioTestCase):
         await call('admissions', 'query_candidates', {})
         report = await call('admissions', 'submit_report', {'findings': '历史参考',
             'source_ids': ['db1', 'db2'], 'missing': ['资格']})
+        sid = delegation['subtask_id']
+        rt.execution['parallel_tasks'] = {sid: {'delegation': delegation, 'result': report}}
+        waited = await call('coordinator', 'wait_tasks', {'subtask_ids': [sid]})
+        self.assertEqual(waited['tasks'][0]['artifact_id'], report['artifact_id'])
         await call('planner', 'list_artifacts', {'role': 'admissions'})
         content = await call('planner', 'read_artifact', {'artifact_id': report['artifact_id']})
         self.assertEqual(len(content['candidates']), 2)
@@ -84,11 +87,13 @@ class ResearchToolTests(unittest.IsolatedAsyncioTestCase):
         await call('coordinator', 'get_candidate_details', {'candidate_ids': [1]})
         await call('planner', 'analyze_historical_risk', {'candidate_ids': [1]})
         await call('planner', 'compare_candidates', {'candidate_ids': [2, 1]})
+        approval = await call('coordinator', 'request_confirmation', {'text': '生成志愿表？'})
+        self.assertEqual(rt.state['pending'][approval['confirmation_id']]['kind'], 'plan')
+        rt.authorized = True
         validated = await call('planner', 'validate_plan', plan(1, 2))
         self.assertTrue(validated['valid'])
         self.assertEqual(rt.state['plans'], [])
         await call('planner', 'submit_plan', plan(1, 2))
-        await call('coordinator', 'respond', {'text': '测试草案已保存'})
         self.assertEqual(exercised, set(SCHEMAS))
 
     async def test_every_schema_and_role_permission_is_enforced(self):
@@ -103,8 +108,8 @@ class ResearchToolTests(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaises(ValueError):
                         await rt.execute(role, name, {'unexpected': 'reject'})
         with self.assertRaises(ValueError):
-            await rt.execute('not-a-role', 'respond', {'text': 'no'})
-        for name, args in [('respond', {'text': '  '}),
+            await rt.execute('not-a-role', 'request_confirmation', {'text': 'no'})
+        for name, args in [('request_confirmation', {'text': '  '}),
                            ('query_candidates', {'offset': True}),
                            ('query_candidates', {'years': [2025, 2025]}),
                            ('query_candidates', {'years': [1900]}),
@@ -139,6 +144,10 @@ class ResearchToolTests(unittest.IsolatedAsyncioTestCase):
         snapshot = copy.deepcopy(rt.state['artifacts'][first['artifact_id']])
         self.assertFalse((await rt.execute('planner', 'submit_plan', plan(2, 1)))['ok'])
         await rt.execute('planner', 'read_artifact', {'artifact_id': first['artifact_id']})
+        rt.authorized = False
+        self.assertFalse((await rt.execute('planner', 'submit_plan', plan(2, 1, base_plan_id=first['artifact_id'])))['ok'])
+        self.assertEqual(rt.state['plans'], [first['artifact_id']])
+        rt.authorized = True
         second = await rt.execute('planner', 'submit_plan', plan(2, 1, base_plan_id=first['artifact_id']))
         self.assertEqual(rt.state['artifacts'][first['artifact_id']], snapshot)
         self.assertEqual(rt.state['artifacts'][second['artifact_id']]['plan_version'], 2)
@@ -212,7 +221,7 @@ class ResearchToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(new['memory']['profile_version'], 2)
 
     async def test_memory_dedup_effective_constraints_and_stale_evidence(self):
-        rt = self.runtime([('respond', {'text': '已确认'})])
+        rt = self.runtime(['已确认'])
         await self.researched(rt)
         rt.user_text = '喜欢数学，不去广州，预算30000'
         soft = {'kind': 'soft', 'field': 'interest', 'value': '数学', 'quote': '喜欢数学'}
@@ -230,8 +239,8 @@ class ResearchToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rt.state['profile_version'], 3)
 
     async def test_confirmation_validation_is_atomic_and_authorization_does_not_leak(self):
-        rt = self.runtime([('respond', {'text': '已确认'}), ('respond', {'text': '继续'})])
-        rt.state['pending']['go'] = {'kind': 'research', 'profile_version': 1}
+        rt = self.runtime(['已确认', '继续'])
+        rt.state['pending']['go'] = {'kind': 'plan', 'profile_version': 1}
         before = copy.deepcopy(rt.state)
         with self.assertRaises(ValueError):
             await rt.run('重复', ['go', 'go'])
@@ -250,8 +259,9 @@ class ResearchToolTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await rt.execute('major_research', 'search_sources', {'query': query})
         self.assertEqual(rt.searches, 0)
-        with self.assertRaises(BudgetExceeded):
-            await rt.execute('major_research', 'search_sources', {'query': '学校课程'})
+        exhausted = await rt.execute('major_research', 'search_sources', {'query': '学校课程'})
+        self.assertEqual(exhausted['error'], 'search_budget_exhausted')
+        self.assertEqual(rt.searches, 0)
         with self.assertRaises(ValueError):
             await rt.execute('major_research', 'submit_report', {'findings': '没有来源还说完成'})
         result = await rt.execute('major_research', 'submit_report', {'findings': '资料未核实', 'missing': ['搜索未配置']})
@@ -260,11 +270,11 @@ class ResearchToolTests(unittest.IsolatedAsyncioTestCase):
     async def test_terminal_batch_skips_later_mutations_and_keeps_message_pairing(self):
         rt = self.runtime()
         calls = [NS(id=str(i), function=NS(name=name, arguments=json.dumps(args)))
-                 for i, (name, args) in enumerate([('respond', {'text': '完成'}),
+                 for i, (name, args) in enumerate([('request_confirmation', {'text': '生成志愿表？'}),
                                                    ('request_confirmation', {'text': '不该执行'})])]
         messages = []
         self.assertEqual(await rt.tools('coordinator', NS(tool_calls=calls), messages), 'end')
-        self.assertEqual(rt.state['pending'], {})
+        self.assertEqual([item['text'] for item in rt.state['pending'].values()], ['生成志愿表？'])
         self.assertEqual([m['tool_call_id'] for m in messages], ['0', '1'])
         self.assertFalse(json.loads(messages[1]['content'])['ok'])
 

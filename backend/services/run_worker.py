@@ -56,7 +56,12 @@ class RunWorker:
                 raise LeaseLost()
             run = db.get(AgentRun, run_id)
             session = db.get(MultiAgentSession, run.session_id)
-            from services.knowledge import sync_memories
+            from services.knowledge import knowledge, sync_memories
+            if execution.get('account_profile_updated'):
+                account = knowledge(db, run.user_id)
+                if json.loads(account.profile_json) != state['profile']:
+                    account.profile_json = encode(state['profile'])
+                    account.revision += 1
             sync_memories(db, run.user_id, state)
             save_state(db, session, state, run_id)
             run.checkpoint_json = encode(execution)
@@ -118,6 +123,15 @@ class RunWorker:
                     task.cancel()
                     return
 
+    def publish_reply(self, run_id, kind, data):
+        now = time.time()
+        with self.sessions.begin() as db:
+            fenced = db.execute(update(AgentRun).where(
+                AgentRun.id == run_id, AgentRun.owner == self.owner, AgentRun.status == 'running',
+                AgentRun.lease_until >= now, AgentRun.cancel_requested == 0).values(updated_at=now))
+            if fenced.rowcount:
+                event(db, run_id, kind, data)
+
     async def execute_claimed(self, run_id):
         with self.sessions() as db:
             run = db.get(AgentRun, run_id)
@@ -131,6 +145,7 @@ class RunWorker:
             return
         runtime = self.runtime_factory(state, execution=execution,
             persist=lambda current, cursor: self.persist(run_id, current, cursor))
+        runtime.reply_event = lambda kind, data: self.publish_reply(run_id, kind, data)
         runtime.history_candidate_id = payload.get('history_candidate_id')
         runtime.history_plan = bool(payload.get('history_plan'))
         task = asyncio.create_task(runtime.run(payload['text'], payload.get('confirmed_ids', [])))

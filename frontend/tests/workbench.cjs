@@ -12,6 +12,7 @@ const {chromium} = require('playwright');
 const root = path.resolve(__dirname, '../..');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const live = process.argv.includes('--live');
+const publicFact = process.argv.includes('--public-fact');
 
 async function freePort() {
   const server = net.createServer();
@@ -90,25 +91,28 @@ async function send(page, text) {
 }
 
 async function manageResearch(page) {
+  await send(page, '调查计算机类院校');
+  await page.getByText('已完成院校调查。', {exact: true}).waitFor();
+  await page.locator('#confirmations').waitFor({state: 'hidden'});
   const loseResponse = async route => {
     await route.fetch();
     await route.abort();
   };
   await page.route('**/sessions/*/messages', loseResponse, {times: 1});
-  await page.locator('#message').fill('研究计算机方案');
+  await page.locator('#message').fill('生成计算机类志愿表');
   await page.locator('#send').click();
   await page.locator('#notice').getByText(/无法连接服务/).waitFor();
-  assert.equal(await page.locator('#message').inputValue(), '研究计算机方案');
+  assert.equal(await page.locator('#message').inputValue(), '生成计算机类志愿表');
   await page.locator('#send').click();
   await page.getByRole('button', {name: '确认并继续'}).waitFor();
-  assert.equal(await page.locator('.message.user').getByText('研究计算机方案', {exact: true}).count(), 1);
+  assert.equal(await page.locator('.message.user').getByText('生成计算机类志愿表', {exact: true}).count(), 1);
   await page.getByRole('button', {name: '略过'}).click();
   await page.getByRole('button', {name: '确认并继续'}).waitFor({state: 'hidden'});
-  await send(page, '重新研究计算机');
+  await send(page, '生成计算机类志愿表');
   await page.getByRole('button', {name: '确认并继续'}).click();
   await page.getByText(/模型服务额度不足/).waitFor();
   await page.reload();
-  await page.getByRole('button', {name: '重试研究', exact: true}).click();
+  await page.getByRole('button', {name: '按原范围重试', exact: true}).click();
   await page.getByText('已保存浏览器验收方案。', {exact: true}).waitFor();
   await page.getByRole('button', {name: /志愿方案 · 第 1 版/}).click();
   await page.getByRole('table', {name: '有序候选'}).waitFor();
@@ -119,8 +123,17 @@ async function manageResearch(page) {
   assert.match(file, /浏览器验收大学01/);
   assert.match(file, /历史录取/);
   await page.locator('#artifact-dialog [data-close]').click();
+  const replyProgress = page.waitForFunction(() => {
+    const text = document.querySelector('#stream-reply .message-text')?.textContent;
+    const finalText = '已记录数学兴趣。';
+    return !!text && text.length < finalText.length && finalText.startsWith(text);
+  });
   await send(page, '记录数学兴趣');
+  await replyProgress;
   await page.getByText('已记录数学兴趣。', {exact: true}).waitFor();
+  await page.locator('#stream-reply').waitFor({state: 'detached'});
+  assert.equal(await page.getByText('已记录数学兴趣。', {exact: true}).count(), 1);
+  assert.equal(await page.getByText('隐藏推理').count(), 0);
   await page.locator('#open-memory').click();
   await page.getByLabel('兴趣', {exact: true}).fill('应用数学');
   await page.getByRole('button', {name: '保存更正'}).click();
@@ -192,7 +205,8 @@ async function liveRun(page, base, submit) {
   const token = await page.evaluate(() => localStorage.getItem('gaokao_auth_token'));
   const headers = {Authorization: 'Bearer ' + token};
   const runUrl = base + '/api/v2/agent/runs/' + id;
-  const deadline = Date.now() + 310000;
+  const timeoutSeconds = 15 * 60 + 10;
+  const deadline = Date.now() + timeoutSeconds * 1000;
   while (Date.now() < deadline) {
     const status = await fetch(runUrl, {headers, signal: AbortSignal.timeout(6000)}).catch(() => null);
     if (!status) {
@@ -208,17 +222,29 @@ async function liveRun(page, base, submit) {
       if (run.status === 'waiting' || run.status === 'completed') {
         assert.ok(steps.some(step => step.kind === 'model' && step.ok), '未记录成功的模型调用');
       }
-      if (run.status === 'completed') {
-        assert.ok(steps.some(step => step.role === 'planner' && step.kind === 'model' && step.ok),
-          '未记录成功的方案模型调用');
-      }
       const tools = steps.filter(step => step.kind === 'tool').map(step => step.name + (step.ok ? '' : '（失败）'));
       console.log('真实研究状态 ' + run.status + ' · 工具 ' + (tools.join('、') || '无'));
-      return run.result;
+      return {...run.result, steps};
     }
     await sleep(750);
   }
-  throw new Error('真实研究在 310 秒内未结束');
+  throw new Error(`真实研究在 ${timeoutSeconds} 秒内未结束`);
+}
+
+async function verifyLivePublicFact(page, base) {
+  await register(page, 'browser_live_public_fact');
+  const result = await liveRun(page, base, () => send(page, '帮我查一下北京邮电大学 计算机专业每年的学费'));
+  assert.equal(result.status, 'completed', result.provider_error || result.text);
+  const tools = result.steps.filter(step => step.kind === 'tool');
+  const models = result.steps.filter(step => step.kind === 'model' && step.ok);
+  assert.ok(tools.length >= 1 && tools.length <= 2, '应直接搜索，最多一次定向补查');
+  assert.ok(tools.every(step => step.role === 'coordinator' && step.name === 'search_sources' && step.ok));
+  assert.ok(models.length >= 2 && models.length <= tools.length + 1);
+  const reply = page.locator('.message.assistant .message-text').last();
+  await reply.getByText(/5[,，]?500/).first().waitFor();
+  await reply.locator('a[href*=".bupt.edu.cn/"]').first().waitFor();
+  await page.locator('#confirmations').waitFor({state: 'hidden'});
+  console.log(`真实学费查询浏览器验收通过，已核对 ${tools.length} 次公开搜索、${models.length} 次模型调用及可点击来源。`);
 }
 
 async function verifyLive(page, base) {
@@ -235,12 +261,15 @@ async function verifyLive(page, base) {
   console.log('真实历史库查询通过');
 
   const first = await liveRun(page, base, () => send(page, draft));
-  await page.locator('#messages').getByText(first.text, {exact: true}).waitFor();
-  assert.equal(first.status, 'waiting', '真实模型尚未到达调查确认环节。' + (first.provider_error || first.status));
-  assert.ok(first.confirmation_id, '真实模型未提供调查确认编号');
-  const card = page.locator('#confirmations .confirmation').filter({hasText: first.text});
+  assert.equal(first.status, 'waiting', '真实模型尚未到达制表确认环节。' + (first.provider_error || first.status));
+  assert.ok(first.confirmation_id, '真实模型未提供制表确认编号');
+  const card = page.locator('#confirmations .confirmation');
+  await card.waitFor();
+  assert.equal(await card.locator('p').textContent(), first.text);
   const finished = await liveRun(page, base, () => card.getByRole('button', {name: '确认并继续'}).click());
   assert.equal(finished.status, 'completed', '真实模型尚未完成方案。' + (finished.provider_error || finished.status));
+  assert.ok(finished.steps.some(step => step.role === 'planner' && step.kind === 'model' && step.ok),
+    '未记录成功的方案模型调用');
   await page.getByRole('button', {name: /志愿方案 · 第 \d+ 版/}).first().click();
   await page.getByRole('table', {name: '有序候选'}).waitFor();
   assert.match(await page.getByRole('table', {name: '有序候选'}).innerText(), /待核实/);
@@ -290,14 +319,15 @@ async function verifyLegacy(page, base) {
 }
 
 async function main() {
+  assert.ok(!publicFact || live, '--public-fact 需要配合 --live');
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'gaokao-workbench-'));
   const port = await freePort();
   const base = 'http://127.0.0.1:' + port;
   const python = process.env.GAOKAO_TEST_PYTHON || path.join(root, '.venv', 'bin', 'python');
   const backend = path.join(root, 'backend');
-  const serverArgs = live
+  const serverArgs = live && !publicFact
     ? ['-c', 'import sys, uvicorn; from database.import_data import run_import; run_import(); uvicorn.run("main:app", host="127.0.0.1", port=int(sys.argv[1]))', String(port)]
-    : ['-m', 'uvicorn', 'browser_fixture:app', '--host', '127.0.0.1', '--port', String(port)];
+    : ['-m', 'uvicorn', live ? 'main:app' : 'browser_fixture:app', '--host', '127.0.0.1', '--port', String(port)];
   const server = spawn(python, serverArgs, {
     cwd: backend,
     env: {...process.env, PYTHONPATH: path.join(backend, 'tests'), PYTHONDONTWRITEBYTECODE: '1',
@@ -322,7 +352,8 @@ async function main() {
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(base);
     if (live) {
-      await verifyLive(page, base);
+      if (publicFact) await verifyLivePublicFact(page, base);
+      else await verifyLive(page, base);
       assert.deepEqual(errors, []);
       return;
     }

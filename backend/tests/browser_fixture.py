@@ -1,5 +1,6 @@
 """Isolated browser fixture. Runs the real HTTP API and worker with a scripted model."""
 import asyncio
+from types import SimpleNamespace as NS
 
 import httpx
 from openai import PermissionDeniedError
@@ -30,30 +31,71 @@ class BrowserRuntime(MultiAgentRuntime):
                 'reason': '匹配测试兴趣', 'tradeoffs': '资格待核实',
             }]}
 
+        research = [
+            ('delegate_task', {'agent': 'admissions', 'goal': '查历史资料'}),
+            ('query_candidates', {'major': '计算机', 'limit': 1}),
+            report,
+        ]
         if confirmed_ids:
-            script = [
-                ('delegate_task', {'agent': 'admissions', 'goal': '查历史资料'}),
-                ('query_candidates', {'major': '计算机', 'limit': 1}),
-                report,
+            script = [*research,
                 lambda: ('delegate_task', {'agent': 'planner', 'goal': '生成方案',
                                             'artifact_ids': [artifact_id('admissions')]}),
                 lambda: ('read_artifact', {'artifact_id': artifact_id('admissions')}),
                 plan,
-                ('respond', {'text': '已保存浏览器验收方案。'}),
+                '已保存浏览器验收方案。',
             ]
         elif text == '记录数学兴趣':
             script = [
                 ('propose_memory', {'kind': 'soft', 'field': 'interest', 'quote': text, 'value': '数学'}),
-                ('respond', {'text': '已记录数学兴趣。'}),
+                '已记录数学兴趣。',
             ]
+        elif text == '生成计算机类志愿表':
+            script = [('request_confirmation', {'text': '生成计算机类志愿表？'})]
         else:
-            script = [('request_confirmation', {'text': '开始院校调查？'})]
+            script = [*research, '已完成院校调查。']
         prior_quota_failure = any('模型服务额度不足' in item['content'] for item in self.state['conversation'])
         if confirmed_ids and not prior_quota_failure:
             self.client = QuotaClient([])
+        elif text == '记录数学兴趣':
+            self.client = StreamingClient(script)
+            self.stream_replies = True
         else:
             self.client = SlowClient(script) if text == '测试停止研究' else ScriptClient(script)
         return await super().run(text, confirmed_ids)
+
+
+class StreamingClient(ScriptClient):
+    async def create(self, **kwargs):
+        assert kwargs['stream']
+        response = await super().create(**kwargs)
+        return FixtureStream(response.choices[0].message)
+
+
+class FixtureStream:
+    def __init__(self, message):
+        self.message = message
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_):
+        pass
+
+    async def __aiter__(self):
+        def chunk(content=None, tool_calls=None, finish_reason=None):
+            return NS(usage=None, choices=[NS(delta=NS(content=content, tool_calls=tool_calls,
+                reasoning_content='隐藏推理'), finish_reason=finish_reason)])
+
+        if self.message.tool_calls:
+            call = self.message.tool_calls[0]
+            yield chunk(tool_calls=[NS(index=0, id=call.id, function=NS(name=call.function.name,
+                arguments=call.function.arguments[:10]))])
+            yield chunk(tool_calls=[NS(index=0, id=None, function=NS(name=None,
+                arguments=call.function.arguments[10:]))], finish_reason='tool_calls')
+        else:
+            yield chunk(content=self.message.content[:3])
+            await asyncio.sleep(.85)
+            yield chunk(content=self.message.content[3:], finish_reason='stop')
 
 
 class SlowClient(ScriptClient):

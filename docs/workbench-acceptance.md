@@ -16,17 +16,9 @@
 
 工作台同时保留历史位次和目标年度资格状态。本机历史库覆盖广东物理类、历史类。当前资格规则库为空，方案继续作为研究草案，按目标年度官方资料核对专业组、计划、选科和费用。
 
-本机模型服务在 `127.0.0.1:11434` 监听，工作台在 `127.0.0.1:8000`。使用项目隔离目录内的 Ollama 与已校验权重。在项目根目录可重新启动本机模型服务：
+后续真实模型浏览器验收使用 `backend/.env` 中配置的千问 API。在项目根目录运行：
 
 ```bash
-OLLAMA_HOST=127.0.0.1:11434 OLLAMA_NO_CLOUD=1 OLLAMA_NUM_PARALLEL=1 \
-OLLAMA_CONTEXT_LENGTH=8192 OLLAMA_MODELS="$PWD/.venv/gaokao-model/models" \
-.venv/gaokao-model/runtime/ollama/0.40.16/bin/ollama serve
-```
-
-模型服务运行后，可在另一个终端复验：
-
-```bash
-LLM_PROVIDER=ollama OLLAMA_MODEL=gaokao-qwen3-direct:4b TAVILY_API_KEY='' \
+LLM_PROVIDER=qwen TAVILY_API_KEY='' \
 GAOKAO_TEST_BROWSER=chrome npm run test:browser -- --live
 ```

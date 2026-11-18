@@ -17,7 +17,7 @@ from openai import APIConnectionError, RateLimitError
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from database.models import (Base, MultiAgentSession, AgentRun, RunStep, ArtifactRecord,
-    SourceRecord, RunEvent, UserMemory, UserProfile)
+    SourceRecord, RunEvent, UserKnowledge, UserMemory, UserProfile)
 from agents.runtime import MultiAgentRuntime, new_state
 from services.run_store import encode, load_state, save_state, migrate
 from services.run_worker import RunWorker, LeaseLost, RunCancelled
@@ -57,6 +57,107 @@ class DurableRunTests(unittest.IsolatedAsyncioTestCase):
         return lambda state, **kwargs: MultiAgentRuntime(state, settings=SETTINGS,
             client=ScriptClient(script), **kwargs)
 
+    async def test_parallel_job_resumes_from_committed_tool_checkpoint(self):
+        self.create_run('研究专业')
+        first_child_call = asyncio.Event()
+        provider = self.factory([
+            ('delegate_task', {'agent': 'major_research', 'goal': '研究课程', 'background': True}),
+        ])
+
+        def first_runtime(state, **kwargs):
+            runtime = provider(state, **kwargs)
+            next_script = runtime.client.chat.completions.create
+
+            async def create(**request):
+                tools = {tool['function']['name'] for tool in request['tools']}
+                if not state.get('subtasks'):
+                    return await next_script(**request)
+                if 'submit_report' in tools:
+                    cursor = next(iter(runtime.execution['parallel_tasks'].values()))['cursor']
+                    if not cursor['observations'].get('major_research'):
+                        return await ScriptClient([('get_profile', {})]).create(**request)
+                    first_child_call.set()
+                    await asyncio.Future()
+                return await ScriptClient([('wait_tasks', {
+                    'subtask_ids': list(state['subtasks']),
+                })]).create(**request)
+
+            runtime.client.chat.completions.create = create
+            return runtime
+
+        worker = RunWorker(self.sessions, first_runtime)
+        running = asyncio.create_task(worker.run_once())
+        try:
+            await asyncio.wait_for(first_child_call.wait(), timeout=4)
+        finally:
+            worker.stopping = True
+            running.cancel()
+            await asyncio.gather(running, return_exceptions=True)
+        with self.sessions() as db:
+            run = db.get(AgentRun, 'run1')
+            self.assertEqual(run.status, 'queued')
+            checkpoint = json.loads(run.checkpoint_json)
+            sid, = checkpoint['parallel_tasks']
+            self.assertEqual(checkpoint['parallel_tasks'][sid]['cursor']['role'], 'major_research')
+            self.assertEqual(checkpoint['parallel_tasks'][sid]['cursor']['observations']['major_research'][0]['tool'],
+                             'get_profile')
+
+        resumed_roles = []
+
+        def recovered_runtime(state, **kwargs):
+            async def create(**request):
+                tools = {tool['function']['name'] for tool in request['tools']}
+                if 'submit_report' in tools:
+                    resumed_roles.append('major_research')
+                    self.assertTrue(any('get_profile' in message.get('content', '') for message in request['messages']))
+                    return await ScriptClient([('submit_report', {
+                        'findings': '相关课程尚待核实', 'missing': ['课程'],
+                    })]).create(**request)
+                if state['subtasks'][sid]['status'] != 'completed':
+                    return await ScriptClient([('wait_tasks', {'subtask_ids': [sid]})]).create(**request)
+                return await ScriptClient(['研究报告已保存。']).create(**request)
+
+            return MultiAgentRuntime(state, settings=SETTINGS, execution=kwargs['execution'],
+                persist=kwargs['persist'], client=NS(chat=NS(completions=NS(create=create))))
+
+        await asyncio.wait_for(RunWorker(self.sessions, recovered_runtime).run_once(), timeout=4)
+        with self.sessions() as db:
+            self.assertEqual(db.get(AgentRun, 'run1').status, 'completed')
+            state = load_state(db, db.get(MultiAgentSession, 's1'))
+            self.assertEqual(list(state['subtasks']), [sid])
+            self.assertEqual(state['subtasks'][sid]['status'], 'completed')
+            self.assertEqual(len(state['artifacts']), 1)
+            self.assertEqual(resumed_roles, ['major_research'])
+            self.assertEqual(len(list(db.scalars(select(RunStep).where(RunStep.name == 'get_profile')))), 1)
+
+    async def test_chat_profile_update_persists_partial_fields_once(self):
+        message = '我的选科是物理化学生物'
+        self.create_run(message)
+        profile = {'basic_info': {'province': '广东', 'province_rank': 10000},
+                   'constraints': {'annual_budget_max': 20000}}
+        with self.sessions.begin() as db:
+            db.add(UserKnowledge(user_id=1, revision=1, profile_json=encode(profile)))
+            row = db.get(MultiAgentSession, 's1')
+            state = load_state(db, row)
+            state.update(profile=profile, knowledge_revision=1)
+            save_state(db, row, state)
+        change = {'quote': message, 'selected_subjects': ['物理', '化学', '生物']}
+        await RunWorker(self.sessions, self.factory([
+            ('update_profile', {**change, 'quote': '并非本轮原话', 'province_rank': 1}),
+            ('update_profile', {**change, 'selected_subjects': json.dumps(change['selected_subjects'], ensure_ascii=False)}),
+            ('update_profile', change),
+            '选科已保存',
+        ])).run_once()
+        with self.sessions() as db:
+            account = db.get(UserKnowledge, 1)
+            expected = {**profile, 'basic_info': {**profile['basic_info'], 'selected_subjects': change['selected_subjects']}}
+            self.assertEqual(json.loads(account.profile_json), expected)
+            self.assertEqual(account.revision, 2)
+            state = load_state(db, db.get(MultiAgentSession, 's1'))
+            self.assertEqual(state['profile'], expected)
+            self.assertEqual(state['profile_version'], 2)
+            self.assertEqual(db.get(AgentRun, 'run1').status, 'completed')
+
     async def test_persisted_pending_tool_resumes_without_repeating_model_or_memory(self):
         self.create_run('我喜欢数学')
         worker = RunWorker(self.sessions)
@@ -80,7 +181,7 @@ class DurableRunTests(unittest.IsolatedAsyncioTestCase):
             run = db.get(AgentRun, 'run1')
             run.lease_until = 0
             db.commit()
-        resumed_client = ScriptClient([('respond', {'text': '已记录数学兴趣'})])
+        resumed_client = ScriptClient(['已记录数学兴趣'])
         other = RunWorker(self.sessions, runtime_factory=lambda state, **kwargs: MultiAgentRuntime(
             state, settings=SETTINGS, client=resumed_client, **kwargs))
         await other.run_once()
@@ -114,7 +215,7 @@ class DurableRunTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(json.loads(run.checkpoint_json)['phase'], 'model')
             run.lease_until = 0
             db.commit()
-        next_worker = RunWorker(self.sessions, self.factory([('respond', {'text': '继续完成'})]))
+        next_worker = RunWorker(self.sessions, self.factory(['继续完成']))
         await next_worker.run_once()
         with self.sessions() as db:
             state = load_state(db, db.get(MultiAgentSession, 's1'))
@@ -195,7 +296,7 @@ asyncio.run(CrashingWorker(SessionLocal, runtime).run_once())
             self.assertEqual(row.status, 'running')
             row.lease_until = 0
             db.commit()
-        await RunWorker(self.sessions, self.factory([('respond', {'text':'从保存的进度继续完成'})])).run_once()
+        await RunWorker(self.sessions, self.factory(['从保存的进度继续完成'])).run_once()
         with self.sessions() as db:
             state = load_state(db, db.get(MultiAgentSession, 's1'))
             self.assertEqual(len(state['memories']), 1)
@@ -228,15 +329,15 @@ asyncio.run(CrashingWorker(SessionLocal, runtime).run_once())
             self.assertTrue(all(s.error_code=='APIConnectionError' for s in steps))
             self.assertEqual(len(load_state(db,db.get(MultiAgentSession,'s1'))['conversation']),4)
 
-    async def test_quota_failure_restores_unstarted_research_without_automatic_retry(self):
+    async def test_quota_failure_restores_unstarted_plan_without_automatic_retry(self):
         await self.assert_quota_outcome(started=False)
 
     async def test_quota_failure_after_model_work_keeps_confirmation_consumed(self):
         await self.assert_quota_outcome(started=True)
 
     async def assert_quota_outcome(self, *, started):
-        state = self.create_run('确认调查', ['scope'])
-        state['pending']['scope'] = {'kind': 'research', 'text': '调查计算机', 'profile_version': 1}
+        state = self.create_run('确认生成志愿表', ['scope'])
+        state['pending']['scope'] = {'kind': 'plan', 'text': '生成计算机类志愿表', 'profile_version': 1}
         with self.sessions.begin() as db:
             save_state(db, db.get(MultiAgentSession, 's1'), state)
 
@@ -263,7 +364,7 @@ asyncio.run(CrashingWorker(SessionLocal, runtime).run_once())
             if started:
                 self.assertNotIn('scope', state['pending'])
             else:
-                self.assertEqual(state['pending']['scope'], {'kind': 'research', 'text': '调查计算机',
+                self.assertEqual(state['pending']['scope'], {'kind': 'plan', 'text': '生成计算机类志愿表',
                     'profile_version': 1, 'retry_after_provider_error': True})
 
 
@@ -300,7 +401,7 @@ class AsyncApiTests(unittest.TestCase):
         self.assertEqual(self.client.post(url, json=payload).json()['id'], rid)
         self.assertEqual(self.client.post(url, json={**payload, 'text': '不同'}).status_code, 409)
         factory = lambda state, **kwargs: MultiAgentRuntime(state, settings=SETTINGS,
-            client=ScriptClient([('respond', {'text': '你好'})]), **kwargs)
+            client=ScriptClient(['你好']), **kwargs)
         asyncio.run(RunWorker(self.sessions, factory).run_once())
         run_url = f'/api/v2/agent/runs/{rid}'
         self.assertEqual(self.client.get(run_url).json()['status'], 'completed')
@@ -311,7 +412,7 @@ class AsyncApiTests(unittest.TestCase):
         replay = self.client.get(run_url + '/events', headers={'Last-Event-ID': str(ids[-1])}).text
         self.assertEqual(replay, '')
         metrics = self.client.get(run_url + '/metrics').json()
-        self.assertEqual(len(metrics['steps']), 2)
+        self.assertEqual(len(metrics['steps']), 1)
         self.user = NS(id=2)
         for path in (run_url, run_url + '/events', run_url + '/metrics'):
             self.assertEqual(self.client.get(path).status_code, 404)
@@ -387,7 +488,7 @@ class AsyncApiTests(unittest.TestCase):
         with self.sessions.begin() as db:
             row = db.get(MultiAgentSession, sid)
             state = load_state(db, row)
-            state['pending']['approval'] = {'kind': 'research', 'profile_version': state['profile_version'], 'text': '开始？'}
+            state['pending']['approval'] = {'kind': 'plan', 'profile_version': state['profile_version'], 'text': '生成志愿表？'}
             save_state(db, row, state)
         profile = {'basic_info': {'province': '广东', 'subject_type': '物理类', 'target_year': 2027}, 'constraints': {}}
         self.assertEqual(self.client.put(base + '/knowledge/profile', json=profile).status_code, 200)

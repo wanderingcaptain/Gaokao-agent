@@ -43,7 +43,7 @@ flowchart LR
 恢复模型上下文使用用户消息、工具事实和产物，不保存或重放隐藏思考内容。
 尚未完成的模型请求/搜索可能重新调用，因此不承诺外部服务只调用或计费一次。
 
-每轮仍限制 24 次模型决策、48 次工具、8 次搜索和约 300 秒累计执行时间；
+每轮仍限制 24 次模型决策、48 次工具、8 次搜索和约 900 秒累计执行时间；
 专家最多 8 次模型调用。工作进程默认最多领取/重试 3 次，网络/限流/服务端错误才自动重试；
 认证或输入错误直接失败。未提交调用在异常退出前经过的时间不能精确恢复，调用数和领取次数仍有限制。
 取消通过持久标记、续约检查和提交检查生效；已保存结果保留，之后不再提交新步骤。
@@ -140,18 +140,18 @@ AGENT_EMBEDDED_WORKER=false ../.venv/bin/python -m uvicorn main:app --host 127.0
 步骤记录耗时、供应商报告的 token 数和错误类别；不保存密钥、请求头或模型思考。
 供应商未返回用量时为未知/零占位，不能据此估算真实费用；异常退出中的调用也可能存在未回传用量。
 
-合成评测集覆盖兴趣探索、调查确认和带证据的方案，可在两种模式运行：
+合成评测集覆盖兴趣探索、直接院校调查、制表确认和带证据的方案，可在两种模式运行：
 
 ```bash
 # 项目根目录：离线脚本模型与合成数据
 PYTHONPATH=backend .venv/bin/python -m scripts.evaluate_agent --output docs/evaluation-offline.json
 
-# 配置本地模型密钥后：真实模型 + 合成数据工具，限制调用数
-PYTHONPATH=backend .venv/bin/python -m scripts.evaluate_agent --mode live --case evidence_backed_plan --max-calls 16
+# 千问 API + 合成数据工具，限制调用数
+LLM_PROVIDER=qwen PYTHONPATH=backend .venv/bin/python -m scripts.evaluate_agent --mode live --case evidence_backed_plan --max-calls 16
 ```
 
 live 模式仍使用合成院校查询和禁用的搜索，专门评测模型的授权、工具使用与方案约束；
-不将它当作真实招生数据或网络检索质量评测。当前已执行离线 3/3 案例，真实模式未执行。
+不将它当作真实招生数据或网络检索质量评测。当前离线案例结果见 [评测报告](evaluation-offline.json)。
 
 ## 验收记录
 
