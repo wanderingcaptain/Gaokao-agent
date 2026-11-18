@@ -89,11 +89,21 @@ ollama pull qwen3:4b
 
 ## 验证
 
+本机开发者模式默认关闭。从项目根目录运行以下命令后，访问 `http://127.0.0.1:8000/` 并登录，右侧栏会出现「开发者」：
+
+```bash
+cd backend
+AGENT_DEV_MODE=true ../.venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8000 --no-proxy-headers
+```
+
+面板显示本轮模型和工具调用、脱敏上下文及返回结果。后端把新任务的脱敏记录保留七天，同一账号刷新页面或重启服务后仍能查看。超长详情会标记截断。该模式用于直接访问本机服务，启用时使用回环监听地址。
+
 真实模型评测和 Chrome 端到端验收使用 `backend/.env` 中已有的千问 API 配置。在项目根目录运行：
 
 ```bash
 LLM_PROVIDER=qwen PYTHONPATH=backend .venv/bin/python -m scripts.evaluate_agent --mode live
 LLM_PROVIDER=qwen TAVILY_API_KEY='' GAOKAO_TEST_BROWSER=chrome npm run test:browser -- --live
+LLM_PROVIDER=qwen TAVILY_API_KEY='' GAOKAO_TEST_BROWSER=chrome npm run test:browser -- --live --dev-inspector
 ```
 
 只验收公开学费查询时，使用 `backend/.env` 中已有的 Tavily 配置：

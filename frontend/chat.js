@@ -43,6 +43,7 @@ let historyQuery = null;
 let currentArtifact = null;
 let replyRun = null;
 let replyFrame = 0;
+const devPanel = {selected: null, runId: null, generation: 0, timer: null, rows: new Map()};
 const comparison = new Map();
 
 function element(tag, text, className) {
@@ -148,6 +149,12 @@ function clearAccount(token, stripSession = false) {
   watcher?.controller.abort();
   watcher = null;
   account = null;
+  $('dev-panel').hidden = true;
+  $('dev-panel').open = false;
+  $('dev-run').replaceChildren();
+  $('dev-run').disabled = true;
+  devPanel.selected = null;
+  resetDevTrace();
   current = null;
   sid = null;
   sessions = [];
@@ -264,6 +271,8 @@ async function selectSession(id, {replace = false, writeUrl = true, focus = fals
   if (session) showingArchive = session.archived;
   sid = id;
   current = null;
+  devPanel.selected = null;
+  resetDevTrace();
   $('message').value = localStorage.getItem(key('draft')) || '';
   if (writeUrl) changeUrl(id, replace);
   localStorage.setItem(key('session', null), id || '');
@@ -383,6 +392,7 @@ function renderConversation(forceScroll = false) {
   renderArtifacts(state);
   renderProfileSummary();
   renderControls();
+  syncDevPanel();
   log.scrollTop = forceScroll || nearBottom ? log.scrollHeight : oldTop;
 }
 
@@ -625,6 +635,129 @@ async function loadMetrics(id, version) {
   if (version !== selection || selectedRun() || current?.runs[0]?.id !== id) return;
   const steps = metrics.steps.map(step => element('li', stepLabel(step)));
   $('progress-steps').replaceChildren(...(steps.length ? steps : [element('li', '这一轮没有留下工具调用记录。')]));
+}
+
+function resetDevTrace() {
+  clearTimeout(devPanel.timer);
+  devPanel.generation++;
+  devPanel.runId = null;
+  devPanel.rows.clear();
+  for (const id of ['dev-summary', 'dev-subtasks', 'dev-timeline']) $(id).replaceChildren();
+  $('dev-summary').hidden = $('dev-subtasks').hidden = true;
+  feedback('dev-status');
+}
+
+function syncDevPanel() {
+  if (!account || $('dev-panel').hidden || !$('dev-panel').open) return;
+  const active = selectedRun();
+  const runs = (current?.runs || []).filter(run => run.id !== active?.id);
+  if (active) runs.unshift(active);
+  const run = runs.find(item => item.id === devPanel.selected) || runs[0];
+  const menu = $('dev-run');
+  const options = runs.map(item => new Option(new Date(item.created_at * 1000).toLocaleString('zh-CN') +
+    ' · ' + statusOf(item), item.id));
+  if (options.length !== menu.options.length || options.some((item, index) =>
+    item.value !== menu.options[index].value || item.text !== menu.options[index].text)) menu.replaceChildren(...options);
+  menu.disabled = !run;
+  if (!run) {
+    resetDevTrace();
+    feedback('dev-status', '当前对话暂无任务。');
+    return;
+  }
+  menu.value = run.id;
+  if (devPanel.runId === run.id) return;
+  resetDevTrace();
+  devPanel.runId = run.id;
+  feedback('dev-status', '正在读取调试记录…');
+  refreshDevTrace(run.id, devPanel.generation);
+}
+
+const DEV_STATUS = {...STATUS, running: '进行中', pending: '待执行', failed: '失败', interrupted: '已中断'};
+const devDuration = value => value == null ? '未提供' : `${(value / 1000).toFixed(2)} 秒`;
+
+function renderDevStep(row) {
+  const {step, heading, details, content} = row;
+  details.dataset.status = step.status;
+  heading.textContent = [ROLES[step.role] || step.role, step.name, DEV_STATUS[step.status] || step.status,
+    step.duration_ms == null ? '' : devDuration(step.duration_ms)].filter(Boolean).join(' · ');
+  if (!details.open) return;
+  const lines = [new Date(step.started_at * 1000).toLocaleTimeString('zh-CN'), `第 ${step.attempt} 次执行`];
+  if (step.subtask_id) lines.push(`子任务 ${step.subtask_id}`);
+  if (step.truncated) lines.push('部分详情已截断');
+  const summary = Object.entries(step.summary || {}).filter(([, value]) => value != null);
+  if (summary.length) lines.push(JSON.stringify(Object.fromEntries(summary), null, 2));
+  if (step.input != null) lines.push('输入\n' + JSON.stringify(step.input, null, 2));
+  if (step.output != null) lines.push('结果\n' + JSON.stringify(step.output, null, 2));
+  const text = lines.join('\n\n');
+  if (content.textContent !== text) content.textContent = text;
+}
+
+function renderDevTrace(trace) {
+  feedback('dev-status', trace.available ? (DEV_STATUS[trace.status] || trace.status) : '暂无调试记录或记录已过期。');
+  $('dev-summary').hidden = !trace.available;
+  if (!trace.available) {
+    devPanel.rows.clear();
+    $('dev-summary').replaceChildren();
+    $('dev-subtasks').replaceChildren();
+    $('dev-subtasks').hidden = true;
+    $('dev-timeline').replaceChildren();
+    return;
+  }
+  const fields = [
+    ['供应商', trace.provider], ['请求模型', trace.requested_model], ['返回模型', trace.reported_models.join('、') || null],
+    ['总耗时', devDuration(trace.duration_ms)], ['模型 / 工具调用', `${trace.model_calls} / ${trace.tool_calls}`],
+    ['输入 Token', trace.tokens.prompt_tokens], ['输出 Token', trace.tokens.completion_tokens],
+    ['合计 Token', trace.tokens.total_tokens],
+  ];
+  $('dev-summary').replaceChildren(...fields.flatMap(([label, value]) => [element('dt', label), element('dd', value ?? '未提供')]));
+  $('dev-subtasks').hidden = !trace.subtasks.length;
+  $('dev-subtasks').replaceChildren(...trace.subtasks.map(task => element('li',
+    `${ROLES[task.role] || task.role} · ${DEV_STATUS[task.status] || task.status} · ${task.id}`)));
+  for (const step of trace.steps) {
+    const key = `${step.attempt}:${step.id}`;
+    let row = devPanel.rows.get(key);
+    if (!row) {
+      const listItem = element('li');
+      listItem.dataset.kind = step.kind;
+      const details = element('details');
+      const heading = element('summary');
+      const content = element('pre');
+      row = {step, details, heading, content};
+      details.append(heading, content);
+      details.addEventListener('toggle', () => renderDevStep(row));
+      listItem.append(details);
+      $('dev-timeline').append(listItem);
+      devPanel.rows.set(key, row);
+    }
+    row.step = step;
+    renderDevStep(row);
+  }
+}
+
+async function refreshDevTrace(id, generation) {
+  if (generation !== devPanel.generation || !$('dev-panel').open) return;
+  let running = !TERMINAL.has((selectedRun()?.id === id ? selectedRun() : current?.runs.find(run => run.id === id))?.status);
+  try {
+    const trace = await api(`/runs/${encodeURIComponent(id)}/debug`);
+    if (generation !== devPanel.generation || !$('dev-panel').open) return;
+    renderDevTrace(trace);
+    running = trace.available && !TERMINAL.has(trace.status);
+  } catch (error) {
+    if (generation !== devPanel.generation || !$('dev-panel').open) return;
+    feedback('dev-status', error.status === 404 ? '开发者模式不可用。' : '暂时无法读取调试记录。');
+    if (error.status === 404) {
+      renderDevTrace({available: false});
+      feedback('dev-status', '开发者模式不可用。');
+      running = false;
+    }
+  }
+  if (running) devPanel.timer = setTimeout(() => refreshDevTrace(id, generation), 1000);
+}
+
+async function loadDevCapability(epoch) {
+  let enabled = false;
+  try { enabled = (await api('/debug/capabilities')).enabled; } catch { /* Ordinary chat remains available. */ }
+  if (epoch === authEpoch && account) $('dev-panel').hidden = !enabled;
 }
 
 function parseEvent(block) {
@@ -1218,12 +1351,14 @@ async function searchHistory(params, offset = 0) {
 function closePanel(id) {
   $(id).classList.remove('mobile-open');
   $(id === 'sidebar' ? 'toggle-sessions' : 'toggle-details').setAttribute('aria-expanded', 'false');
+  if (id === 'inspector' && $('toggle-details').getClientRects().length) $('dev-panel').open = false;
 }
 
 function togglePanel(id, control) {
   const isOpen = $(id).classList.toggle('mobile-open');
   $(control).setAttribute('aria-expanded', String(isOpen));
   if (isOpen) closePanel(id === 'sidebar' ? 'inspector' : 'sidebar');
+  else if (id === 'inspector') $('dev-panel').open = false;
 }
 
 async function start() {
@@ -1240,6 +1375,7 @@ async function start() {
   try {
     const me = await request('/api/v1/auth/me');
     account = me.data.user;
+    loadDevCapability(epoch);
     finishedRuns.clear();
     $('account-name').textContent = account.username;
     const query = new URL(location.href).searchParams;
@@ -1295,6 +1431,14 @@ document.querySelectorAll('[data-close]').forEach(control => {
 });
 $('auth-form').addEventListener('submit', authenticate);
 $('auth-switch').addEventListener('click', () => setAuthMode(authMode === 'login' ? 'register' : 'login'));
+$('dev-panel').addEventListener('toggle', () => {
+  if ($('dev-panel').open) syncDevPanel();
+  else resetDevTrace();
+});
+$('dev-run').addEventListener('change', () => {
+  devPanel.selected = $('dev-run').value;
+  syncDevPanel();
+});
 $('logout').addEventListener('click', () => {
   clearAccount(localStorage.getItem(TOKEN), true);
   notify('已退出登录。');

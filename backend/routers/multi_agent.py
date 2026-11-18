@@ -14,7 +14,7 @@ from database.models import (AdmissionRecord, ConversationSettings, MultiAgentSe
 from services.auth_service import get_current_user
 from services.run_store import encode, load_state, save_state, public_run, event, record_outcome, TERMINAL
 from services.run_worker import RunWorker
-from services import knowledge
+from services import debug_trace, knowledge
 from agents.runtime import MultiAgentRuntime, RUN_TIMEOUT_SECONDS, new_state
 from agents.schemas import normalize_subjects
 from agents.research import query_history
@@ -217,7 +217,7 @@ def read(sid: str, user: User = Depends(get_current_user)):
 
 
 @router.post('/sessions/{sid}/messages')
-async def message(sid: str, body: Message, response: Response, wait: bool = False,
+async def message(sid: str, body: Message, request: Request, response: Response, wait: bool = False,
                   user: User = Depends(get_current_user)):
     payload = body.model_dump(exclude_none=True)
     if len(set(body.confirmed_ids)) != len(body.confirmed_ids):
@@ -258,9 +258,12 @@ async def message(sid: str, body: Message, response: Response, wait: bool = Fals
             rid = uuid4().hex
             row.active_request_id = body.request_id
             save_state(db, row, state)
+            created_at = time.time()
             db.add(AgentRun(id=rid, session_id=sid, user_id=user.id, request_id=body.request_id,
-                input_json=encode(payload), status='queued', created_at=time.time(), updated_at=time.time()))
+                input_json=encode(payload), status='queued', created_at=created_at, updated_at=created_at))
             event(db, rid, 'queued', {'status': 'queued'})
+            if debug_trace.allowed(request):
+                debug_trace.arm(db, rid, created_at)
         db.commit()
     ensure_worker()
     if wait:  # Explicit compatibility/testing option; the UI always uses asynchronous submission.
@@ -440,6 +443,21 @@ def metrics(rid: str, user: User = Depends(get_current_user)):
             'total_tokens': sum(s['usage'].get('total_tokens', 0) for s in steps),
             'duration_ms': sum(s['duration_ms'] for s in steps),
             'failed_steps': sum(not s['ok'] for s in steps)}
+
+
+@router.get('/debug/capabilities')
+def debug_capabilities(request: Request, response: Response, user: User = Depends(get_current_user)):
+    response.headers['Cache-Control'] = 'no-store'
+    return {'enabled': debug_trace.allowed(request)}
+
+
+@router.get('/runs/{rid}/debug')
+def run_debug(rid: str, request: Request, response: Response, user: User = Depends(get_current_user)):
+    response.headers['Cache-Control'] = 'no-store'
+    if not debug_trace.allowed(request):
+        raise HTTPException(404, '开发者模式不可用', headers={'Cache-Control': 'no-store'})
+    with SessionLocal() as db:
+        return debug_trace.snapshot(db, owned_run(db, rid, user.id))
 
 
 def recover_interrupted():

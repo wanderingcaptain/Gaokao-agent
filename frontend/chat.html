@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>高考 Agent · 志愿研究室</title>
   <meta name="description" content="查历年录取、探索专业、比较院校，保留志愿研究的方案与来源。">
-  <link rel="stylesheet" href="/static/chat.css?v=2a6df8932566">
-  <script src="/static/chat.js?v=fc383cbfd4ed" defer></script>
+  <link rel="stylesheet" href="/static/chat.css?v=a7844e2b5420">
+  <script src="/static/chat.js?v=fe96fab668f8" defer></script>
 </head>
 <body>
 <header class="app-header">
@@ -90,6 +90,17 @@
   </section>
 
   <aside id="inspector" class="inspector">
+    <details id="dev-panel" hidden>
+      <summary>开发者</summary>
+      <div class="dev-body">
+        <label for="dev-run">执行轮次</label>
+        <select id="dev-run" disabled></select>
+        <p id="dev-status" class="subtle" role="status" hidden></p>
+        <dl id="dev-summary" class="dev-summary" hidden></dl>
+        <ul id="dev-subtasks" class="dev-subtasks" aria-label="子任务" hidden></ul>
+        <ol id="dev-timeline" class="dev-timeline" aria-label="执行时间线"></ol>
+      </div>
+    </details>
     <section>
       <div class="section-top"><h2>研究成果</h2><span id="artifact-count" class="subtle">0 份</span></div>
       <div id="artifacts"><p class="empty">研究报告、审核和方案会出现在这里。</p></div>

@@ -7,6 +7,7 @@ from uuid import uuid4
 from sqlalchemy import select, update, or_
 from database.models import AgentRun, MultiAgentSession, RunStep, SessionLocal, SubtaskRecord
 from services.run_store import encode, event, load_state, save_state, record_outcome, TERMINAL
+from services import debug_trace
 from agents.runtime import MultiAgentRuntime, TransientFailure
 
 
@@ -146,6 +147,8 @@ class RunWorker:
         runtime = self.runtime_factory(state, execution=execution,
             persist=lambda current, cursor: self.persist(run_id, current, cursor))
         runtime.reply_event = lambda kind, data: self.publish_reply(run_id, kind, data)
+        if debug_trace.enabled():
+            runtime.debug_trace = debug_trace.recorder(self.sessions, run_id, attempts, self.owner, runtime.settings.api_key)
         runtime.history_candidate_id = payload.get('history_candidate_id')
         runtime.history_plan = bool(payload.get('history_plan'))
         task = asyncio.create_task(runtime.run(payload['text'], payload.get('confirmed_ids', [])))
@@ -187,7 +190,11 @@ class RunWorker:
         return run_id
 
     async def serve(self):
+        next_cleanup = time.monotonic() + 3600
         while not self.stopping:
+            if time.monotonic() >= next_cleanup:
+                debug_trace.purge_expired(self.sessions)
+                next_cleanup = time.monotonic() + 3600
             if not await self.run_once():
                 await asyncio.sleep(.5)
 

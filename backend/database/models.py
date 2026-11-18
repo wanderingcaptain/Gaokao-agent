@@ -3,7 +3,7 @@ SQLAlchemy ORM 模型定义
 对应 Schema：score_segments / universities / admission_records
 """
 from sqlalchemy import (
-    Column, Integer, Text, Float, UniqueConstraint, Index,
+    Boolean, Column, Integer, Text, Float, UniqueConstraint, Index,
     create_engine
 )
 from sqlalchemy.orm import declarative_base, sessionmaker
@@ -233,6 +233,31 @@ class RunStep(Base):
     error_code = Column(Text)
 
 
+class DebugRun(Base):
+    __tablename__ = 'agent_debug_runs_v2'
+    run_id = Column(Text, primary_key=True)
+    expires_at = Column(Float, nullable=False, index=True)
+
+
+class DebugStep(Base):
+    __tablename__ = 'agent_debug_steps_v2'
+    run_id = Column(Text, primary_key=True)
+    attempt = Column(Integer, primary_key=True)
+    step_id = Column(Text, primary_key=True)
+    role = Column(Text, nullable=False)
+    kind = Column(Text, nullable=False)
+    name = Column(Text, nullable=False)
+    subtask_id = Column(Text)
+    started_at = Column(Float, nullable=False)
+    finished_at = Column(Float)
+    status = Column(Text, nullable=False)
+    summary_json = Column(Text, nullable=False, default='{}')
+    input_json = Column(Text)
+    output_json = Column(Text)
+    detail_bytes = Column(Integer, nullable=False, default=0)
+    truncated = Column(Boolean, nullable=False, default=False)
+
+
 class SubtaskRecord(Base):
     __tablename__ = 'agent_subtasks_v2'
     session_id = Column(Text, primary_key=True)
@@ -294,6 +319,8 @@ def init_db():
     from services.run_store import migrate
     with SessionLocal() as db:
         migrate(db)
+    from services.debug_trace import purge_expired
+    purge_expired(SessionLocal)
     print("✅ 数据库表结构初始化完成")
 
 

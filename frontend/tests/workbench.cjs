@@ -13,6 +13,7 @@ const root = path.resolve(__dirname, '../..');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const live = process.argv.includes('--live');
 const publicFact = process.argv.includes('--public-fact');
+const devInspector = process.argv.includes('--dev-inspector');
 
 async function freePort() {
   const server = net.createServer();
@@ -247,14 +248,68 @@ async function verifyLivePublicFact(page, base) {
   console.log(`真实学费查询浏览器验收通过，已核对 ${tools.length} 次公开搜索、${models.length} 次模型调用及可点击来源。`);
 }
 
-async function verifyLive(page, base) {
-  await register(page, 'browser_live');
-  await profile(page);
+async function openLiveHistory(page) {
   await page.locator('#history-open').click();
   await page.locator('#history-form [name=school]').fill('北京邮电大学');
   await page.locator('#history-form [name=major]').fill('计算机');
   await page.getByRole('button', {name: '查询', exact: true}).click();
   await page.locator('#history-results').getByRole('heading', {name: /北京邮电大学/}).first().waitFor();
+}
+
+async function verifyDevResearch(page, base, restart) {
+  const hello = await liveRun(page, base, () => send(page, '你好，请用一句话打个招呼。'));
+  assert.equal(hello.status, 'completed', hello.provider_error || hello.status);
+  const panel = page.locator('#dev-panel');
+  await panel.locator(':scope > summary').click();
+  await page.locator('#dev-summary').getByText('qwen', {exact: true}).waitFor();
+  await openLiveHistory(page);
+  await page.getByRole('button', {name: '放入对话', exact: true}).first().click();
+  const draft = await page.locator('#message').inputValue();
+  const input = `${draft}\n（测试联系邮箱：local-trace-fixture@example.invalid）`;
+  const timeline = page.locator('#dev-timeline');
+  const [research] = await Promise.all([
+    liveRun(page, base, () => send(page, input)),
+    timeline.locator('summary').filter({hasText: '进行中'}).first().waitFor(),
+  ]);
+  assert.equal(research.status, 'completed', research.provider_error || research.status);
+  await page.locator('#confirmations').waitFor({state: 'hidden'});
+  const query = timeline.locator('summary').filter({hasText: /招生研究 · query_candidates · 已完成/}).first();
+  await query.click();
+  const toolDetail = query.locator('..').locator('pre');
+  await toolDetail.filter({hasText: /北京邮电大学/}).waitFor();
+  assert.match(await toolDetail.textContent(), /北京邮电大学/);
+  assert.match(await toolDetail.textContent(), /source_id|preview/);
+  const model = timeline.locator('li[data-kind=model] summary').first();
+  await model.click();
+  const modelContext = model.locator('..').locator('pre');
+  await modelContext.filter({hasText: '主对话与需求探索 Agent'}).waitFor();
+  const modelDetail = await modelContext.textContent();
+  assert.match(modelDetail, /主对话与需求探索 Agent/);
+  assert.match(modelDetail, /\[已脱敏\]/);
+  assert.doesNotMatch(modelDetail, /local-trace-fixture@example\.invalid|reasoning_content/);
+  const runId = await page.locator('#dev-run').inputValue();
+
+  for (const restartBackend of [false, true]) {
+    if (restartBackend) await restart();
+    await page.reload();
+    await panel.locator(':scope > summary').click();
+    await query.waitFor();
+    assert.equal(await page.locator('#dev-run').inputValue(), runId);
+  }
+  const options = page.locator('#dev-run option');
+  assert.ok(await options.count() >= 2);
+  await page.locator('#dev-run').selectOption({index: 1});
+  await timeline.locator('summary').first().waitFor();
+  assert.notEqual(await page.locator('#dev-run').inputValue(), runId);
+  await panel.locator(':scope > summary').click();
+  console.log('开发者面板 Chrome 实测通过，已核对实时步骤、脱敏上下文、工具结果及重启后回看。');
+}
+
+async function verifyLive(page, base, restart) {
+  await register(page, 'browser_live');
+  await profile(page);
+  if (devInspector) await verifyDevResearch(page, base, restart);
+  await openLiveHistory(page);
   await page.getByRole('button', {name: '拟研究草案', exact: true}).first().click();
   const draft = await page.locator('#message').inputValue();
   assert.match(draft, /北京邮电大学/);
@@ -320,30 +375,47 @@ async function verifyLegacy(page, base) {
 
 async function main() {
   assert.ok(!publicFact || live, '--public-fact 需要配合 --live');
+  assert.ok(!devInspector || (live && !publicFact), '--dev-inspector 需要配合 --live');
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'gaokao-workbench-'));
   const port = await freePort();
   const base = 'http://127.0.0.1:' + port;
   const python = process.env.GAOKAO_TEST_PYTHON || path.join(root, '.venv', 'bin', 'python');
   const backend = path.join(root, 'backend');
   const serverArgs = live && !publicFact
-    ? ['-c', 'import sys, uvicorn; from database.import_data import run_import; run_import(); uvicorn.run("main:app", host="127.0.0.1", port=int(sys.argv[1]))', String(port)]
-    : ['-m', 'uvicorn', live ? 'main:app' : 'browser_fixture:app', '--host', '127.0.0.1', '--port', String(port)];
-  const server = spawn(python, serverArgs, {
-    cwd: backend,
-    env: {...process.env, PYTHONPATH: path.join(backend, 'tests'), PYTHONDONTWRITEBYTECODE: '1',
-      DATABASE_URL: 'sqlite:///' + path.join(folder, 'browser.db'), PROFILES_DIR: path.join(folder, 'profiles'),
-      ...(!live ? {LLM_PROVIDER: 'qwen', LLM_API_KEY: '', QWEN_API_KEY: ''} : {}),
-      JWT_SECRET_KEY: 'isolated-browser-test', AGENT_EMBEDDED_WORKER: 'true'},
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+    ? ['-c', 'import sys, uvicorn; from database.import_data import run_import; run_import(); uvicorn.run("main:app", host="127.0.0.1", port=int(sys.argv[1]), proxy_headers=False)', String(port)]
+    : ['-m', 'uvicorn', live ? 'main:app' : 'browser_fixture:app', '--host', '127.0.0.1', '--port', String(port), '--no-proxy-headers'];
   let output = '';
-  server.on('error', error => { output += error.message; });
-  server.stdout.on('data', data => { output += data; });
-  server.stderr.on('data', data => { output += data; });
+  const startServer = () => {
+    const processServer = spawn(python, serverArgs, {
+      cwd: backend,
+      env: {...process.env, PYTHONPATH: path.join(backend, 'tests'), PYTHONDONTWRITEBYTECODE: '1',
+        DATABASE_URL: 'sqlite:///' + path.join(folder, 'browser.db'), PROFILES_DIR: path.join(folder, 'profiles'),
+        ...(!live ? {LLM_PROVIDER: 'qwen', LLM_API_KEY: '', QWEN_API_KEY: ''} : {}),
+        JWT_SECRET_KEY: 'isolated-browser-test', AGENT_EMBEDDED_WORKER: 'true', AGENT_DEV_MODE: String(devInspector)},
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    processServer.on('error', error => { output += error.message; });
+    processServer.stdout.on('data', data => { output += data; });
+    processServer.stderr.on('data', data => { output += data; });
+    return processServer;
+  };
+  let server = startServer();
+  const ready = () => until(async () => (await fetch(base + '/api/health', {signal: AbortSignal.timeout(1500)}).catch(() => null))?.ok,
+    '测试服务启动', live ? 60000 : 30000);
+  const stopServer = async () => {
+    if (server.exitCode !== null || server.signalCode !== null || !server.pid) return;
+    const exited = once(server, 'exit');
+    server.kill();
+    await exited;
+  };
+  const restart = async () => {
+    await stopServer();
+    server = startServer();
+    await ready();
+  };
   let browser;
   try {
-    await until(async () => (await fetch(base + '/api/health', {signal: AbortSignal.timeout(1500)}).catch(() => null))?.ok,
-      '测试服务启动', live ? 60000 : 30000);
+    await ready();
     browser = await chromium.launch({channel: process.env.GAOKAO_TEST_BROWSER || undefined, headless: true});
     const context = await browser.newContext({viewport: {width: 1440, height: 900}, acceptDownloads: true});
     const page = await context.newPage();
@@ -353,7 +425,7 @@ async function main() {
     await page.goto(base);
     if (live) {
       if (publicFact) await verifyLivePublicFact(page, base);
-      else await verifyLive(page, base);
+      else await verifyLive(page, base, restart);
       assert.deepEqual(errors, []);
       return;
     }
@@ -363,6 +435,7 @@ async function main() {
     assert.equal(invalid.status(), 422);
     assert.doesNotMatch(await invalid.text(), /sensitive-password/);
     await register(page, 'browser_one');
+    await page.locator('#dev-panel').waitFor({state: 'hidden'});
     await profile(page);
     await searchHistory(page);
     await manageResearch(page);
@@ -409,11 +482,7 @@ async function main() {
     throw error;
   } finally {
     await browser?.close();
-    if (server.exitCode === null && server.pid) {
-      const exited = once(server, 'exit');
-      server.kill();
-      await exited;
-    }
+    await stopServer();
     await fs.rm(folder, {recursive: true, force: true});
   }
 }

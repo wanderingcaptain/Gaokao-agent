@@ -68,6 +68,7 @@ class MultiAgentRuntime(ResearchTools):
         self.client = client
         self.stream_replies = False
         self.reply_event = None
+        self.debug_trace = None
         self.search, self.query = search, query
         self.policies = policies
         self.max_calls, self.max_searches = max_calls, max_searches
@@ -170,6 +171,31 @@ class MultiAgentRuntime(ResearchTools):
         owner.searches += 1
         return True
 
+    def debug_subtask(self, role):
+        return self.delegation.get('subtask_id') if self.delegation and self.delegation.get('agent') == role else None
+
+    async def invoke_tool(self, role, name, args, step_id, call_id=None):
+        trace = self.debug_trace
+        if not trace or step_id is None:
+            return await self.execute(role, name, args)
+        trace.start(step_id, role, 'tool', name, self.debug_subtask(role),
+                    {'arguments': args, 'tool_call_id': call_id})
+        try:
+            result = await self.execute(role, name, args)
+        except asyncio.CancelledError:
+            trace.end(step_id, 'cancelled')
+            raise
+        except Exception as exc:
+            detail = {'error_code': type(exc).__name__}
+            if isinstance(exc, ValidationError):
+                detail['validation'] = exc.errors(include_input=False, include_context=False, include_url=False)
+            elif isinstance(exc, (ValueError, BudgetExceeded)):
+                detail['error'] = str(exc)[:300]
+            trace.end(step_id, 'failed', detail)
+            raise
+        trace.end(step_id, 'failed' if result.get('ok') is False else 'completed', result)
+        return result
+
     async def step(self, role, messages):
         owner = self.parent or self
         if owner.calls >= self.max_calls:
@@ -187,16 +213,42 @@ class MultiAgentRuntime(ResearchTools):
                    for item in self.execution.get('plan_confirmations', {}).values()):
                 unavailable.add('propose_memory')
             tools = [tool for tool in tools if tool['function']['name'] not in unavailable]
+        model_step_id = f'model_{call_number}'
+        trace = self.debug_trace
         try:
             options = request_options(self.settings, temperature=.15, max_tokens=3000)
-            if role == 'coordinator' and self.reply_event and self.stream_replies:
+            streaming = bool(role == 'coordinator' and self.reply_event and self.stream_replies)
+            if trace:
+                debug_messages = []
+                for message in messages:
+                    entry = {key: message[key] for key in ('role', 'content', 'tool_call_id') if key in message}
+                    if message.get('tool_calls'):
+                        entry['tool_calls'] = []
+                        for call in message['tool_calls']:
+                            function = call.get('function') or {}
+                            entry['tool_calls'].append({'id': call.get('id'), 'tool': function.get('name'),
+                                                        'arguments': function.get('arguments')})
+                    debug_messages.append(entry)
+                trace.start(model_step_id, role, 'model', self.settings.model, self.debug_subtask(role),
+                    {'parameters': {**options, 'tool_choice': 'auto', 'stream': streaming,
+                                    **({'stream_options': {'include_usage': True}} if streaming else {})},
+                     'available_tools': [tool['function']['name'] for tool in tools], 'messages': debug_messages},
+                    {'provider': self.settings.provider, 'requested_model': self.settings.model})
+            if streaming:
                 response = await self.stream_reply(messages, tools, options)
             else:
                 response = await self.client.chat.completions.create(messages=messages,
                     tools=tools, tool_choice='auto', **options)
+        except asyncio.CancelledError:
+            if trace:
+                trace.end(model_step_id, 'cancelled')
+            raise
         except Exception as exc:
+            if trace:
+                code, error = provider_failure(exc)
+                trace.end(model_step_id, 'failed', {'error': error}, {'error_code': code})
             if self.durable_mode:
-                owner.execution.setdefault('metrics', []).append({'step_id': f'model_{call_number}',
+                owner.execution.setdefault('metrics', []).append({'step_id': model_step_id,
                     'role': role, 'kind': 'model', 'name': self.settings.model, 'ok': False,
                     'duration_ms': (time.monotonic() - started) * 1000,
                     'usage': {}, 'error_code': type(exc).__name__})
@@ -205,17 +257,24 @@ class MultiAgentRuntime(ResearchTools):
         usage = getattr(response, 'usage', None)
         usage = usage.model_dump() if hasattr(usage, 'model_dump') else {}
         if self.durable_mode:
-            owner.execution.setdefault('metrics', []).append({'step_id': f'model_{call_number}',
+            owner.execution.setdefault('metrics', []).append({'step_id': model_step_id,
                 'role': role, 'kind': 'model', 'name': self.settings.model, 'ok': True,
                 'duration_ms': (time.monotonic() - started) * 1000,
                 'usage': {k: usage.get(k, 0) for k in ('prompt_tokens', 'completion_tokens', 'total_tokens')}})
         message = response.choices[0].message
         self.model_finish_reason = getattr(response.choices[0], 'finish_reason', None)
+        output_kind = ('tool_calls' if message.tool_calls else 'text' if (message.content or '').strip() else 'empty')
+        if trace:
+            reported = getattr(response, 'model', None)
+            trace.end(model_step_id, 'completed',
+                {'tools': [call.function.name for call in message.tool_calls or []]},
+                {'finish_reason': self.model_finish_reason, 'output_kind': output_kind,
+                 'reported_model': reported[:200] if isinstance(reported, str) else None,
+                 **{key: usage.get(key) for key in ('prompt_tokens', 'completion_tokens', 'total_tokens')}})
         if self.durable_mode:
             metric = owner.execution['metrics'][-1]
             metric['finish_reason'] = self.model_finish_reason
-            metric['output_kind'] = ('tool_calls' if message.tool_calls else
-                                     'text' if (message.content or '').strip() else 'empty')
+            metric['output_kind'] = output_kind
         messages.append(assistant_message(message))
         return message
 
@@ -224,12 +283,13 @@ class MultiAgentRuntime(ResearchTools):
             tool_choice='auto', stream=True, stream_options={'include_usage': True}, **options)
         content, reasoning, pending = [], [], []
         calls = {}
-        finish_reason = usage = None
+        finish_reason = usage = model = None
         visible = False
         last_emit = time.monotonic()
         try:
             async with stream:
                 async for chunk in stream:
+                    model = getattr(chunk, 'model', None) or model
                     if chunk.usage is not None:
                         usage = chunk.usage
                     for choice in chunk.choices:
@@ -272,9 +332,10 @@ class MultiAgentRuntime(ResearchTools):
         message = SimpleNamespace(content=''.join(content), reasoning_content=''.join(reasoning) or None,
             tool_calls=[SimpleNamespace(id=call['id'], function=SimpleNamespace(
                 name=call['name'], arguments=call['arguments'])) for _, call in sorted(calls.items())])
-        return SimpleNamespace(usage=usage, choices=[SimpleNamespace(message=message, finish_reason=finish_reason)])
+        return SimpleNamespace(usage=usage, model=model,
+                               choices=[SimpleNamespace(message=message, finish_reason=finish_reason)])
 
-    async def tools(self, role, message, messages):
+    async def tools(self, role, message, messages, step_id=None):
         owner = self.parent or self
         terminal = None
         for call in message.tool_calls or []:
@@ -286,7 +347,7 @@ class MultiAgentRuntime(ResearchTools):
                 if terminal is not None:
                     result = {'ok': False, 'error': '本轮已经结束或交接，请在下一轮调用'}
                 else:
-                    result = await self.execute(role, name, json.loads(call.function.arguments))
+                    result = await self.invoke_tool(role, name, json.loads(call.function.arguments), step_id, call.id)
                     if result.get('ok') is False:
                         pass
                     elif name == 'delegate_task':
@@ -411,6 +472,9 @@ class MultiAgentRuntime(ResearchTools):
             return {'next_role': 'continue'}
         call = ex['pending'][ex['index']]
         started = time.monotonic()
+        owner = self.parent or self
+        call_number = ex.get('model_call_number', owner.calls)
+        step_id = f"tool_{call_number}_{ex['index']}"
         if ex.get('terminal') is not None:
             result = {'ok': False, 'error': '本轮已经结束或交接，后续工具未执行'}
             messages.append({'role': 'tool', 'tool_call_id': call['id'], 'content': json.dumps(result, ensure_ascii=False)})
@@ -418,15 +482,13 @@ class MultiAgentRuntime(ResearchTools):
             before = len(messages)
             message = SimpleNamespace(tool_calls=[SimpleNamespace(id=call['id'],
                 function=SimpleNamespace(**call['function']))])
-            terminal = await self.tools(role, message, messages)
+            terminal = await self.tools(role, message, messages, step_id)
             result = json.loads(messages[before]['content'])
             if terminal is not None:
                 ex['terminal'] = terminal
         ex.setdefault('observations', {}).setdefault(role, []).append(
             {'tool': call['function']['name'], 'call_id': call['id'], 'result': result})
-        owner = self.parent or self
-        call_number = ex.get('model_call_number', owner.calls)
-        owner.execution.setdefault('metrics', []).append({'step_id': f"tool_{call_number}_{ex['index']}",
+        owner.execution.setdefault('metrics', []).append({'step_id': step_id,
             'role': role, 'kind': 'tool', 'name': call['function']['name'], 'ok': result.get('ok', True),
             'duration_ms': (time.monotonic() - started) * 1000, 'usage': {},
             'error_code': None if result.get('ok', True) else 'tool_rejected'})
@@ -481,7 +543,7 @@ class MultiAgentRuntime(ResearchTools):
     async def prepare_history_plan(self):
         # The authenticated UI selected a single database candidate and the user
         # confirmed its scope. Prepare the evidence, then let the planner draft.
-        result = await self.execute('admissions', 'query_candidates', {})
+        result = await self.invoke_tool('admissions', 'query_candidates', {}, 'history_plan_query')
         report = result.get('history_report')
         self.execution['metrics'].append({'step_id': 'history_plan_query', 'role': 'admissions',
             'kind': 'tool', 'name': 'query_candidates', 'ok': bool(report), 'duration_ms': 0})
@@ -492,13 +554,13 @@ class MultiAgentRuntime(ResearchTools):
             return {'next_role': 'end'}
 
         aid = report['artifact_id']
-        self.delegation = await self.execute('coordinator', 'delegate_task', {
+        self.delegation = await self.invoke_tool('coordinator', 'delegate_task', {
             'agent': 'planner', 'goal': '为所选候选拟一份带历史来源的志愿研究草案。保留资格、计划和费用未知项。',
             'artifact_ids': [aid],
-        })
+        }, 'history_plan_delegate')
         self.delegation['call_id'] = 'selected_history_plan'
         self.activate('planner', fresh=True)
-        evidence = await self.execute('planner', 'read_artifact', {'artifact_id': aid})
+        evidence = await self.invoke_tool('planner', 'read_artifact', {'artifact_id': aid}, 'history_plan_read')
         candidate = evidence['candidates'][0]
         brief = {
             '历史来源已读取，可以直接调用': 'submit_plan',

@@ -190,6 +190,20 @@ summary { cursor: pointer; }
 .run-dot { color: var(--green); font-size: 11px; }
 .inspector { background: var(--surface); border-left: 1px solid var(--line); }
 .inspector > section { padding-bottom: 16px; margin-bottom: 16px; border-bottom: 1px solid var(--line); }
+.inspector > #dev-panel { padding-bottom: 16px; margin-bottom: 16px; border-bottom: 1px solid var(--line); }
+#dev-panel > summary { cursor: pointer; font-weight: 650; }
+.dev-body { display: grid; gap: 8px; margin-top: 10px; min-width: 0; }
+.dev-body select { width: 100%; }
+.dev-summary { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 9px; margin: 0; font-size: .82rem; }
+.dev-summary dt { color: var(--muted); }
+.dev-summary dd { margin: 0; overflow-wrap: anywhere; }
+.dev-timeline, .dev-subtasks { list-style: none; padding: 0; margin: 0; font-size: .82rem; }
+.dev-subtasks { overflow-wrap: anywhere; }
+.dev-timeline li { border-top: 1px solid var(--line); }
+.dev-timeline summary { cursor: pointer; padding: 8px 0; overflow-wrap: anywhere; }
+.dev-timeline pre { max-height: 22rem; overflow: auto; margin: 6px 0 12px; padding: 8px; white-space: pre-wrap;
+  overflow-wrap: anywhere; background: var(--tint); border-radius: 6px; font-size: .76rem; }
+.dev-summary[hidden], .dev-subtasks[hidden] { display: none; }
 .inspector .subtle { margin-top: 5px; }
 .artifact-card {
   width: 100%;
