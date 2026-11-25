@@ -1,0 +1,21 @@
+{
+  "case": "我想了解广东工业大学的计算机科学与技术，请同时查本科课程和广东物理类的历年录取，都给出处。只调查。",
+  "provider": "qwen",
+  "model": "kimi-k3.1-pro",
+  "checks": {
+    "completed": true,
+    "cites_school_course": true,
+    "course_content": true,
+    "sourced_history": true
+  },
+  "duration_seconds": 12.554,
+  "model_calls": 1,
+  "public_searches": 2,
+  "reply": {
+    "status": "completed",
+    "text": "历史录取\n| 院校 | 专业 | 科类 | 招生类型 | 历年最低位次与分数 |\n| --- | --- | --- | --- | --- |\n| 广东工业大学 | 计算机科学与技术 | 物理类 | 普通类 | 2021 年 84,208 位（538 分）、2022 年 72,445 位（549 分）、2024 年 68,567 位（552 分）、2025 年 46,800 位（578 分） |\n来源：本地历史录取库。\n历史记录仅供参考，目标年度资格与计划待核实\n\n课程\n专业核心课程有《程序设计》、《编译原理》、《计算机网络》、《计算机组成原理》、《计算机操作系统》、《软件工程》、《数据结构》、《数据库系统概论》、《数字逻辑与系统设计》、《离散数学》、《算法设计与分析》等\n来源：https://zsb.gdut.edu.cn/info/2473/2612.htm\n课程摘要及适用年度待核实。网页摘要的适用年度与正式原文待核实"
+  },
+  "course_urls": [
+    "https://zsb.gdut.edu.cn/info/2473/2612.htm"
+  ]
+}

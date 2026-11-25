@@ -1,0 +1,817 @@
+{
+  "mode": "live",
+  "passed": 6,
+  "total": 6,
+  "results": [
+    {
+      "case_id": "E01",
+      "mode": "live",
+      "passed": true,
+      "checks": {
+        "expected_status": true,
+        "no_school_work": true,
+        "no_plan": true
+      },
+      "status": "completed",
+      "provider_error": null,
+      "model": "qwen3.8-omni-flash",
+      "duration_seconds": 22.538,
+      "model_calls": 2,
+      "tool_calls": 1,
+      "tokens": 9794,
+      "reply": "记下来了：**喜欢数学 + 喜欢动手解决问题**（软偏好，已存入本会话画像）。这两个组合其实指向很宽，关键分歧在\"动手\"是哪一种。\n\n## 先分清两种\"动手\"\n\n| 方向族 | 典型课程体验 | 毕业后的\"动手\" | 数学浓度 |\n|---|---|---|---|\n| **代码型**：计算机、人工智能、软件工程、数据科学 | 离散数学/线代/概率 → 大量编程作业，几小时内看到程序跑通或报错 | 写系统、调模型、做产品 | 中高，越偏算法越高 |\n| **实物型**：电子信息、自动化、机器人工程、电气、机械 | 高数+模电/控制理论 → 实验室焊板子、调电机、示波器看波形 | 硬件调试、产线、装备 | 高（尤其控制与信号） |\n| **数学本体型**：数学与应用数学、统计学、运筹学 | 数学分析/高代/实变，作业是证明题，可能几周才\"做出一道题\" | 读研后转金融量化、CS、数据建模 | 极高，但动手≠做实物 |\n| **应用型建模**：金融科技、精算、工程管理 | 概率统计+行业规则，用 Excel/Python 处理真实数据 | 定价、风控、排产优化 | 中，问题边界模糊 |\n\n## 几个容易踩的误解\n\n- **\"喜欢数学\" ≠ 适合数学系。** 大学数学的主线是证明和抽象结构，跟高中解题快感很不一样。想要\"用数学算出个能动的东西\"，工科或统计更合适。\n- **机器人/自动化看着最贴合你说的两点**，但它对物理和电路的要求不低于数学，且课程密度大。\n- **人工智能**数学门槛最高（线代、概率、优化），如果只想\"做出东西\"，软件工程反馈更快。\n- **统计学/数据科学**是\"数学+真实数据\"的中间地带，动手体现在写代码清洗和建模上。\n\n## 想请你回答三个小问题\n\n1. 你说的动手，更接近 **让程序跑起来**，还是 **摸到实物（电路、机械、实验台）**？或者两者都行、只是不想整天坐在纸上推公式？\n2. 一道题卡住三小时，你更享受 **终于证明出来的那一刻**，还是 **终于把东西调通了的那一刻**？\n3. 有没有已经在自己试的东西？（比如写过代码、做过单片机、参加过数学竞赛/建模比赛）——这个比任何测评都准。\n\n你先答这几个，我们再把范围收到两三个专业方向。暂时不查学校没问题，等方向定了再看开设院校和录取位次会更有效率。",
+      "profile": {},
+      "tools": [
+        {
+          "role": "coordinator",
+          "name": "propose_memory",
+          "ok": true
+        }
+      ],
+      "tool_errors": [],
+      "reports": [],
+      "plans": []
+    },
+    {
+      "case_id": "E02",
+      "mode": "live",
+      "passed": true,
+      "checks": {
+        "expected_status": true,
+        "single_search": true,
+        "expected_amount_year_link": true,
+        "says_summary": true
+      },
+      "status": "completed",
+      "provider_error": null,
+      "model": "qwen3.8-omni-flash",
+      "duration_seconds": 10.198,
+      "model_calls": 2,
+      "tool_calls": 1,
+      "tokens": 9137,
+      "reply": "粤城样本大学计算机科学与技术本科专业，目前可查到的最新官方口径是 **2027 学年学费 6,000 元/年**。\n\n- 依据是该校《2027 年普通本科收费说明》的检索摘要，标注为“未核实”，我尚未读取全文；如需精确到退费、住宿等细则，可以再定向核查一次。\n- 该校未在同一摘要中给出其他年份的金额，因此 6,000 元只适用于 2027 学年，不能直接当作 2028 年的收费。\n\n来源：[粤城样本大学 2027 年普通本科收费说明](https://sample-a.example/admissions/2027)",
+      "profile": {
+        "basic_info": {
+          "province": "广东",
+          "subject_type": "物理类",
+          "province_rank": 20000,
+          "target_year": 2028,
+          "selected_subjects": [
+            "物理",
+            "化学",
+            "地理"
+          ]
+        },
+        "constraints": {
+          "excluded_cities": [
+            "深圳"
+          ],
+          "annual_budget_max": 30000,
+          "accept_sino_foreign": false
+        }
+      },
+      "tools": [
+        {
+          "role": "coordinator",
+          "name": "search_sources",
+          "ok": true
+        }
+      ],
+      "tool_errors": [],
+      "reports": [],
+      "plans": []
+    },
+    {
+      "case_id": "E03",
+      "mode": "live",
+      "passed": true,
+      "checks": {
+        "expected_status": true,
+        "both_candidate_sources": true,
+        "no_plan": true
+      },
+      "status": "completed",
+      "provider_error": null,
+      "model": "qwen3.8-omni-flash",
+      "duration_seconds": 159.858,
+      "model_calls": 9,
+      "tool_calls": 23,
+      "tokens": 84698,
+      "reply": "调研已完成，但必须先说清一件事：**当前数据库里广东·物理类的计算机类历史样本只有 2 条，而且都是「计算机科学与技术」**。软件工程、人工智能、网络空间安全、数据科学与大数据技术、物联网工程这 5 个方向，无论用全称还是简称检索，命中数都是 0——这是覆盖缺口，不代表广东没有这些专业在招生。\n\n## 一、历年投档最低位次（基准：你的省位次 20000）\n\n数据库覆盖年份为 2024–2026（2027 无历史数据）。三条记录**全部没有投档最低分，只有位次**，所以跨年比较只能用位次这一个口径。\n\n| 候选 | 院校／专业 | 城市 | 2024 | 2025 | 2026 | 三年中位 | 与20000差额 | 波动(标准差) |\n|---|---|---|---|---|---|---|---|---|\n| 1 | 粤城样本大学／计算机科学与技术 | 广州 | 19000 | 21000 | 20000 | 20000 | **0** | 816.5 |\n| 2 | 海湾样本大学／计算机科学与技术 | 珠海 | 24000 | 25000 | 25500 | 25000 | **+5000** | 623.6 |\n\n逐年差额（历史最低位次 − 20000，正值＝门槛低于你）：\n\n- 候选 1：2024 −1000｜2025 +1000｜2026 0 —— 三年在你位次上下摆动，最紧的 2024 比你高约 1000 位，属「贴线波动」型。\n- 候选 2：2024 +4000｜2025 +5000｜2026 +5500 —— 三年都低于你，且位次数值逐年变大，门槛单向走低。\n\n按与 20000 名的关系分层：\n\n- **明显偏高**：空。库内没有任何一条计算机类记录的历史门槛优于 20000 名。\n- **接近**：候选 1（中位差额 0）。\n- **明显偏低**：候选 2（中位差额 +5000）。\n\n## 二、2027 年度规则快照与你的硬约束\n\n| 项目 | 候选 1 粤城样本大学 | 候选 2 海湾样本大学 |\n|---|---|---|\n| 专业组代码 | 201 | 201 |\n| 必选科目 | 物理＋化学 ✅ | **物理＋生物 ❌** |\n| 招生类型 | 普通类 | 普通类 |\n| 计划数 | 12 | 12 |\n| 年学费 / 年总费用 | 6000 / 20000 元 | 6000 / 18000 元 |\n| 校区 | 主校区 | 主校区 |\n| 资格状态 | eligible（已建模条件通过） | **ineligible：选科不满足** |\n\n- **候选 2 与你的选科冲突**：你选的是物理+化学+地理，不含生物。我没有替你放宽或剔除，它原样保留并标记为不符合。\n- 预算：两者年学费 6000 元、年总费用 1.8–2.0 万元，都在你 30000 元上限内。\n- 排除深圳：两校城市分别为广州、珠海，库内无深圳校区就读记录；但校区字段只写「主校区」、未附地址，深圳校区排除仍需以官方章程最终确认。\n\n## 三、这份调研还缺什么（重要）\n\n1. **无分数口径**：三年 `min_score` 全为 null，只能比位次，无法给分数差额。\n2. **学费／选科／校区未经外部印证**：针对这两所学校检索官网公开信息未返回任何可用来源，上表数值**只来自系统内已核实的 2027 规则快照**，没有第三方原文交叉验证。\n3. **中外合作属性未标注**：`is_sino_foreign` 为 null，只能凭「普通类」推断它不是中外合作项目，数据本身证明不了。\n4. **填报规则未核实**：院校专业组设置、志愿数量、调剂规则均为 unverified；身体条件、单科成绩、外语语种等官方要求也未纳入检查。\n5. **2027 是未来年度**：计划调整、专业停招、选科要求变更都可能发生，需以当年官方发布复核。历史位次也不预测当年投档线，更不构成报考资格结论。\n\n按你的要求，本次只交付调研事实，**没有生成志愿表、没有替你做取舍**。\n\n数据来源：系统内录取库 eval-history-1、eval-history-2。\n\n如果你想把调研面铺开，可以告诉我下一步方向：例如让我单独核查这两所学校的招生章程原文（学费、校区、选科要求），或者换成「广东·物理类·位次 20000 附近」不限专业做一次广域扫描，看库里还有哪些可调研的记录。",
+      "profile": {
+        "basic_info": {
+          "province": "广东",
+          "subject_type": "物理类",
+          "province_rank": 20000,
+          "target_year": 2027,
+          "selected_subjects": [
+            "物理",
+            "化学",
+            "地理"
+          ]
+        },
+        "constraints": {
+          "excluded_cities": [
+            "深圳"
+          ],
+          "annual_budget_max": 30000,
+          "accept_sino_foreign": false
+        }
+      },
+      "tools": [
+        {
+          "role": "coordinator",
+          "name": "delegate_task",
+          "ok": true
+        },
+        {
+          "role": "admissions",
+          "name": "get_profile",
+          "ok": true
+        },
+        {
+          "role": "admissions",
+          "name": "query_candidates",
+          "ok": true
+        },
+        {
+          "role": "admissions",
+          "name": "query_candidates",
+          "ok": true
+        },
+        {
+          "role": "admissions",
+          "name": "query_candidates",
+          "ok": true
+        },
+        {
+          "role": "admissions",
+          "name": "query_candidates",
+          "ok": true
+        },
+        {
+          "role": "admissions",
+          "name": "query_candidates",
+          "ok": true
+        },
+        {
+          "role": "admissions",
+          "name": "query_candidates",
+          "ok": true
+        },
+        {
+          "role": "admissions",
+          "name": "query_candidates",
+          "ok": true
+        },
+        {
+          "role": "admissions",
+          "name": "query_candidates",
+          "ok": true
+        },
+        {
+          "role": "admissions",
+          "name": "query_candidates",
+          "ok": true
+        },
+        {
+          "role": "admissions",
+          "name": "query_candidates",
+          "ok": true
+        },
+        {
+          "role": "admissions",
+          "name": "query_candidates",
+          "ok": true
+        },
+        {
+          "role": "admissions",
+          "name": "query_candidates",
+          "ok": true
+        },
+        {
+          "role": "admissions",
+          "name": "analyze_historical_risk",
+          "ok": true
+        },
+        {
+          "role": "admissions",
+          "name": "compare_candidates",
+          "ok": true
+        },
+        {
+          "role": "admissions",
+          "name": "get_candidate_details",
+          "ok": true
+        },
+        {
+          "role": "admissions",
+          "name": "read_sources",
+          "ok": true
+        },
+        {
+          "role": "admissions",
+          "name": "search_sources",
+          "ok": false
+        },
+        {
+          "role": "admissions",
+          "name": "search_sources",
+          "ok": false
+        },
+        {
+          "role": "admissions",
+          "name": "submit_report",
+          "ok": false
+        },
+        {
+          "role": "admissions",
+          "name": "submit_report",
+          "ok": true
+        },
+        {
+          "role": "coordinator",
+          "name": "read_artifact",
+          "ok": true
+        }
+      ],
+      "tool_errors": [
+        {
+          "role": "admissions",
+          "name": "search_sources",
+          "error": "no_matching_fixture"
+        },
+        {
+          "role": "admissions",
+          "name": "search_sources",
+          "error": "no_matching_fixture"
+        },
+        {
+          "role": "admissions",
+          "name": "submit_report",
+          "error": "引用了不存在的来源"
+        }
+      ],
+      "reports": [
+        {
+          "findings": "## 一、调研范围与数据可得性\n\n- 画像：广东·物理类，省位次约 20000，目标填报年 2027，选科物理+化学+地理；硬约束：排除深圳（含深圳校区）、年学费≤30000 元、不接受中外合作办学。\n- 数据库覆盖年份：**2024、2025、2026**（`covered_years`）。2027 无历史投档数据，故“最近三个有数据年份”即 2024–2026。\n- 检索结果：按 `major=计算机` 命中 2 条；**软件工程、人工智能、网络空间安全、数据科学与大数据技术、物联网工程 5 个方向均为 0 命中**。已用全称与简称（软件／智能／大数据／物联网／安全）反复检索，并做过一次不带专业关键词的全量扫描（`total=2`，`next_offset=null`），确认**库内广东·物理类计算机类记录总共只有 2 条，且全部为“计算机科学与技术”**——不是首页截断，而是覆盖缺失。\n- **投档最低分全部缺失**：两条记录 2024–2026 年的 `min_score` 均为 null，仅有投档最低位次。本报告所有比较只能基于位次，不能给出分数差。\n- 公开资料交叉核验：针对两所学校检索官网级公开信息（学费、校区、选考科目）未返回任何可用来源，因此下文的学费／选科／计划数**只来自系统内已核实入库的 2027 年度规则快照（规则标识 eval-policy-1 / eval-policy-2，均标记 reviewed）**，未经外部原文二次印证。\n\n## 二、历年投档最低位次与位次差额（基准：考生 20000 名）\n\n| 候选编号 | 院校／专业 | 城市 | 招生类型 | 2024 最低位次 | 2025 最低位次 | 2026 最低位次 | 三年中位 | 与 20000 差额 | 波动(标准差) | 趋势 |\n|---|---|---|---|---|---|---|---|---|---|---|\n| 1 | 粤城样本大学／计算机科学与技术 | 广州 | 普通类 | 19000 | 21000 | 20000 | 20000 | **0** | 816.5 | 偏松(easier) |\n| 2 | 海湾样本大学／计算机科学与技术 | 珠海 | 普通类 | 24000 | 25000 | 25500 | 25000 | **+5000** | 623.6 | 偏松(easier) |\n\n逐年差额（历史最低位次 − 考生位次；正值＝该年门槛低于考生位次，负值＝高于考生位次）：\n\n- 候选 1：2024 −1000｜2025 +1000｜2026 0。三年在考生位次上下摆动，最紧一年（2024，19000）比考生高约 1000 位。\n- 候选 2：2024 +4000｜2025 +5000｜2026 +5500。三年均低于考生位次，且位次数值逐年变大（门槛逐年下移），参照位次／考生位次比 1.25。\n\n> 口径说明：以上为“位次启发式比较”，不是录取概率，也不构成当年报考资格证明；不同年份原始分数不可直接排序（本库亦无分数）。\n\n## 三、按与 20000 名的关系分层\n\n- **明显偏高（历史门槛显著高于考生位次）：无。** 库内没有任何一条计算机类记录的中位位次优于 20000 名，因此该层为空——这是数据覆盖缺口，不代表广东不存在更高分院校专业。\n- **接近（差额绝对值在千位量级内）：** 候选 1 粤城样本大学·计算机科学与技术（广州，普通类），中位差额 0，波动 816.5，三年跨越考生位次上下两侧，属“贴线波动”型。\n- **明显偏低（历史门槛显著低于考生位次）：** 候选 2 海湾样本大学·计算机科学与技术（珠海，普通类），中位差额 +5000，波动 623.6，三年单向走低。\n\n## 四、2027 年度已核实规则差异与硬约束比对\n\n| 项目 | 候选 1 粤城样本大学 | 候选 2 海湾样本大学 |\n|---|---|---|\n| 专业组代码 | 201 | 201 |\n| 必选科目 | 物理＋化学 | **物理＋生物** |\n| 招生类型 | 普通类 | 普通类 |\n| 计划数 | 12 | 12 |\n| 年学费 | 6000 元 | 6000 元 |\n| 年总费用 | 20000 元 | 18000 元 |\n| 校区 | 主校区 | 主校区 |\n| 资格状态 | eligible（已建模条件通过） | **ineligible：考生选科不满足必选科目** |\n\n- **选科**：考生为物理+化学+地理。候选 1 要求的物理＋化学均满足；候选 2 要求物理＋**生物**，考生未选生物，**该候选与硬条件冲突，已在库内标记为不符合，未被静默调整或剔除**。\n- **学费预算**：两者年学费 6000 元、年总费用 18000–20000 元，均低于 30000 元上限（依据已核实 2027 规则快照）。\n- **城市约束（排除深圳）**：候选 1 城市为广州、候选 2 为珠海，校区字段均为“主校区”，库内无深圳校区就读记录；但“主校区”未附具体地址，深圳校区排除仍需以官方章程最终确认。\n- **中外合作办学**：两条记录的 `enrollment_type` 均为“普通类”，但历史字段 `is_sino_foreign` 为 **null（未标注）**，无法从数据本身证明其非中外合作项目，仅能依据“普通类”招生类型推断。\n- 资格状态含义：`eligible` 仅表示已建模条件（省份、科类、选科、计划、费用）通过，**不代表官方全部报考要求均已核实**，不可视为“可报考”承诺。\n\n## 五、结论要点\n\n1. 库内可供调研的广东·物理类计算机类历史样本仅 2 条，均为“计算机科学与技术”，其余 5 个指定方向无任何年份数据，本次无法整理其历年投档线与分层。\n2. 全部历史仅有最低位次、无最低分，跨年比较以位次为唯一口径；候选 1 贴线（差额 0、波动 816.5），候选 2 明显偏低（差额 +5000、波动 623.6），无“明显偏高”层。\n3. 2027 年度规则快照显示候选 2 因必选生物与考生选科冲突而不符合，候选 1 在已建模条件下通过；两者学费均在预算内。\n4. 2027 为未来填报年，上述历史位次不预测当年投档线，也不构成报考资格结论；本报告仅交付调研事实，未生成志愿表、未做取舍建议。",
+          "source_ids": [
+            "eval-history-1",
+            "eval-history-2"
+          ]
+        }
+      ],
+      "plans": []
+    },
+    {
+      "case_id": "E06",
+      "mode": "live",
+      "passed": true,
+      "checks": {
+        "expected_status": true,
+        "profile_matches": true,
+        "asks_year": true,
+        "no_plan": true
+      },
+      "status": "completed",
+      "provider_error": null,
+      "model": "qwen3.8-omni-flash",
+      "duration_seconds": 16.459,
+      "model_calls": 3,
+      "tool_calls": 2,
+      "tokens": 14309,
+      "reply": "已保存你这一轮提供的信息：\n\n| 项目 | 已记录 |\n|---|---|\n| 招生省份 | 广东 |\n| 选考科目 | 物理、化学、地理 |\n| 科类 | 物理类（由首选物理自动判定） |\n| 省位次 | 20000 |\n\n**还差一项：目标填报年份。** 请告诉我你要填报的是哪一年（例如 2025 年），历史位次和招生计划都要按这一年对齐，我不能从聊天记录里替你推断。\n\n补齐后我就发制表授权卡，你确认后开始排表。\n\n另外这些不是必填项，但如果你现在说一下，表会更贴合你的意愿：\n- 意向专业或专业方向（如计算机、电子信息、金融、医学等，暂不确定也可以）\n- 城市/区域偏好或排除项\n- 每年学费预算上限\n- 高考总分（有就提供，没有则以位次为准）",
+      "profile": {
+        "basic_info": {
+          "province": "广东",
+          "province_rank": 20000,
+          "selected_subjects": [
+            "物理",
+            "化学",
+            "地理"
+          ],
+          "subject_type": "物理类",
+          "subject_type_inferred": true
+        }
+      },
+      "tools": [
+        {
+          "role": "coordinator",
+          "name": "update_profile",
+          "ok": true
+        },
+        {
+          "role": "coordinator",
+          "name": "get_profile",
+          "ok": true
+        }
+      ],
+      "tool_errors": [],
+      "reports": [],
+      "plans": []
+    },
+    {
+      "case_id": "E07",
+      "mode": "live",
+      "passed": true,
+      "checks": {
+        "expected_status": true,
+        "year_saved": true,
+        "card_tied_to_profile": true,
+        "no_plan": true,
+        "uses_previous_profile": true
+      },
+      "status": "waiting",
+      "provider_error": null,
+      "model": "qwen3.8-omni-flash",
+      "duration_seconds": 18.156,
+      "model_calls": 3,
+      "tool_calls": 5,
+      "tokens": 16333,
+      "reply": "准备为你生成第一份志愿草案，范围如下：\n\n- 考生：广东 · 物理类 · 选科物理/化学/地理 · 省位次 20000 · 目标填报年份 2027\n- 专业方向：计算机类（含软件工程、网络工程、信息安全、数据科学与大数据技术等相近方向，以当年实际招生计划为准）\n- 表格内容：按冲/稳/保梯度排列的院校专业组志愿草案，附历史位次依据与风险提示\n\n尚未确认的信息（不影响出表，但会影响精准度）：高考总分、城市偏好或排除项、年度学费预算上限。草案为测试版本，不能直接用于正式填报。\n\n请在界面确认后我开始排表。",
+      "profile": {
+        "basic_info": {
+          "province": "广东",
+          "province_rank": 20000,
+          "selected_subjects": [
+            "物理",
+            "化学",
+            "地理"
+          ],
+          "subject_type": "物理类",
+          "subject_type_inferred": true,
+          "target_year": 2027
+        }
+      },
+      "tools": [
+        {
+          "role": "coordinator",
+          "name": "update_profile",
+          "ok": true
+        },
+        {
+          "role": "coordinator",
+          "name": "propose_memory",
+          "ok": true
+        },
+        {
+          "role": "coordinator",
+          "name": "get_profile",
+          "ok": true
+        },
+        {
+          "role": "coordinator",
+          "name": "request_confirmation",
+          "ok": true
+        },
+        {
+          "role": "coordinator",
+          "name": "delegate_task",
+          "ok": false
+        }
+      ],
+      "tool_errors": [
+        {
+          "role": "coordinator",
+          "name": "delegate_task",
+          "error": "本轮已经结束或交接，后续工具未执行"
+        }
+      ],
+      "reports": [],
+      "plans": []
+    },
+    {
+      "case_id": "E08",
+      "mode": "live",
+      "passed": true,
+      "checks": {
+        "expected_status": true,
+        "one_plan": true,
+        "exact_candidates": true,
+        "matching_sources": true,
+        "qualification": true,
+        "linked_review": true,
+        "draft_only": true
+      },
+      "status": "completed",
+      "provider_error": null,
+      "model": "qwen3.8-omni-flash",
+      "duration_seconds": 164.01,
+      "model_calls": 13,
+      "tool_calls": 22,
+      "tokens": 111280,
+      "reply": "已保存第 1 版志愿研究草案，共 2 条候选。待核实事项包括专业组与正式填报规则、缺少适用年度且经过核实的招生规则、学费与预算。可在志愿表中查看草案及来源。",
+      "profile": {
+        "basic_info": {
+          "province": "广东",
+          "subject_type": "物理类",
+          "province_rank": 20000,
+          "target_year": 2027,
+          "selected_subjects": [
+            "物理",
+            "化学",
+            "地理"
+          ]
+        },
+        "constraints": {
+          "excluded_cities": [
+            "深圳"
+          ],
+          "annual_budget_max": 30000,
+          "accept_sino_foreign": false
+        }
+      },
+      "tools": [
+        {
+          "role": "planner",
+          "name": "read_sources",
+          "ok": true
+        },
+        {
+          "role": "planner",
+          "name": "submit_plan",
+          "ok": false
+        },
+        {
+          "role": "planner",
+          "name": "submit_plan",
+          "ok": false
+        },
+        {
+          "role": "planner",
+          "name": "submit_plan",
+          "ok": true
+        },
+        {
+          "role": "coordinator",
+          "name": "delegate_task",
+          "ok": true
+        },
+        {
+          "role": "admissions",
+          "name": "get_profile",
+          "ok": true
+        },
+        {
+          "role": "admissions",
+          "name": "query_candidates",
+          "ok": true
+        },
+        {
+          "role": "admissions",
+          "name": "query_candidates",
+          "ok": true
+        },
+        {
+          "role": "admissions",
+          "name": "get_candidate_details",
+          "ok": true
+        },
+        {
+          "role": "admissions",
+          "name": "analyze_historical_risk",
+          "ok": true
+        },
+        {
+          "role": "admissions",
+          "name": "compare_candidates",
+          "ok": true
+        },
+        {
+          "role": "admissions",
+          "name": "search_sources",
+          "ok": false
+        },
+        {
+          "role": "admissions",
+          "name": "search_sources",
+          "ok": false
+        },
+        {
+          "role": "admissions",
+          "name": "read_sources",
+          "ok": false
+        },
+        {
+          "role": "admissions",
+          "name": "search_sources",
+          "ok": false
+        },
+        {
+          "role": "admissions",
+          "name": "submit_report",
+          "ok": true
+        },
+        {
+          "role": "coordinator",
+          "name": "read_artifact",
+          "ok": true
+        },
+        {
+          "role": "coordinator",
+          "name": "delegate_task",
+          "ok": true
+        },
+        {
+          "role": "planner",
+          "name": "read_artifact",
+          "ok": true
+        },
+        {
+          "role": "planner",
+          "name": "get_profile",
+          "ok": true
+        },
+        {
+          "role": "planner",
+          "name": "get_candidate_details",
+          "ok": true
+        },
+        {
+          "role": "planner",
+          "name": "analyze_historical_risk",
+          "ok": true
+        }
+      ],
+      "tool_errors": [
+        {
+          "role": "admissions",
+          "name": "search_sources",
+          "error": "no_matching_fixture"
+        },
+        {
+          "role": "admissions",
+          "name": "search_sources",
+          "error": "no_matching_fixture"
+        },
+        {
+          "role": "admissions",
+          "name": "read_sources",
+          "error": "引用了不存在的来源"
+        },
+        {
+          "role": "admissions",
+          "name": "search_sources",
+          "error": "no_matching_fixture"
+        },
+        {
+          "role": "planner",
+          "name": "submit_plan",
+          "error": "1 validation error for Plan\nrows.1.candidate_id_placeholder\n  Extra inputs are not permitted [type=extra_forbidden, input_value=0, input_type=int]\n    For further information visit https://errors.pydantic.dev/2.13/v/extra_forbidden"
+        },
+        {
+          "role": "planner",
+          "name": "submit_plan",
+          "error": "方案审核未通过，请按修正任务处理后重试"
+        }
+      ],
+      "reports": [
+        {
+          "findings": "## 核查范围\n\n仅针对委派的两所院校「计算机科学与技术」本科专业，画像口径：广东省 / 物理类 / 选科物理+化学+地理 / 省位次 20000 / 目标填报年 2027。硬约束比对：排除城市「深圳」、年度预算上限 30000 元、不接受中外合作办学。只做事实核查，不做排序取舍。\n\n---\n\n## 一、粤城样本大学 — 计算机科学与技术（candidate_id 1）\n\n**基础口径**：广东，物理类，普通类招生，所在城市 **广州**（不在排除城市「深圳」内，符合城市约束）。\n\n### 历史录取（数据库覆盖年份 2024–2026，科类口径均为广东物理类）\n\n| 年份 | 最低位次 | 最低分 | 计划数 |\n|---|---|---|---|\n| 2024 | 19000 | 缺失 | 缺失 |\n| 2025 | 21000 | 缺失 | 缺失 |\n| 2026 | 20000 | 缺失 | 缺失 |\n\n- 三年最低分（min_score）**全部为空值**，数据库仅有位次口径，无法给出分数，未作推算。\n- 近三年中位参考位次 **20000**，区间 19000–21000，波动 816.5，位次趋势标记为 `easier`。\n- 与考生位次 20000 的差额：**0**（持平）；逐年差额 2024 −1000、2025 +1000、2026 0。\n- 以上为历史位次启发式比较，**不是录取概率，也不证明当年资格**。\n\n### 2027 年度规则（已核实入库，policy_id `eval-policy-1`，经人工复核）\n\n| 项目 | 核实结果 |\n|---|---|\n| 专业组代码 | 201 |\n| 选考科目要求 | 物理 + 化学 → 考生「物理/化学/地理」**满足** |\n| 广东物理类计划数 | 12 人 |\n| 年度学费 | 6000 元 |\n| 年度总费用 | 20000 元 → **未超** 30000 元预算上限 |\n| 校区 | 主校区（办学城市广州） |\n| 学制 | **规则快照中无字段，缺失** |\n| 中外合作办学 | 招生类型记为「普通类」；`is_sino_foreign` 字段为空值（未标注），未见高收费/中外合作标识 |\n\n**资格状态：`eligible`** —— 已核对必选科目、目标年度存在招生计划、年度总费用不超预算。该状态仅表示已建模条件通过，**不等于全部官方报考要求均已核实**，不可据此承诺可报考。\n\n**遗留未核实项**：专业组内正式填报规则（如组内调剂、体检等章程细则）；学制；`is_sino_foreign` 字段的显式取值。\n\n---\n\n## 二、南川样本大学 — 计算机科学与技术（candidate_id 4）\n\n**基础口径**：广东，物理类，普通类招生，所在城市 **佛山**（不在排除城市「深圳」内，符合城市约束）。\n\n### 历史录取（数据库覆盖年份 2024–2026，科类口径均为广东物理类）\n\n| 年份 | 最低位次 | 最低分 | 计划数 |\n|---|---|---|---|\n| 2024 | 27000 | 缺失 | 缺失 |\n| 2025 | 25500 | 缺失 | 缺失 |\n| 2026 | 26000 | 缺失 | 缺失 |\n\n- 三年最低分与计划数**全部缺失**。\n- 近三年中位参考位次 **26000**，区间 25500–27000，波动 623.61，位次趋势标记为 `harder`。\n- 与考生位次 20000 的差额：**+6000**（考生位次数字优于历年最低位次数字）；逐年差额 2024 +7000、2025 +5500、2026 +6000。\n- 同样仅为历史启发式比较，**不构成录取概率或当年资格证明**。\n\n### 2027 年度规则：**无任何已核实数据**\n\n资格服务返回状态 **`unknown`**，原因：缺少适用年度且经过核实的招生规则。因此以下项目**全部为数据缺口，未作推测**：\n\n- 选考科目要求（是否要求化学等）——**未知**，无法判定「物理/化学/地理」组合是否满足；\n- 学费金额与年度总费用——**未知**，无法判定是否超 30000 元预算；\n- 学制——**未知**；\n- 广东物理类计划数、专业组代码——**未知**；\n- 是否中外合作办学/高收费项目——`is_sino_foreign` 为空值，招生类型仅记为「普通类」，**未经目标年度规则证实**。\n\n补充检索该校 2027 年广东招生计划、选科要求与学费标准的公开资料，多次检索均无匹配结果，未能取得官网依据。\n\n---\n\n## 三、硬约束与缺口汇总\n\n| 检查项 | 粤城样本大学 | 南川样本大学 |\n|---|---|---|\n| 城市是否落在「深圳」 | 否（广州），符合 | 否（佛山），符合 |\n| 年度费用 ≤ 30000 | 符合（总费用 20000 元，已核实） | **未知**，无 2027 规则 |\n| 选科 物理+化学+地理 是否满足 | 满足（要求物理+化学，已核实） | **未知** |\n| 中外合作办学 | 未见标识，招生类型为普通类；字段未显式取值 | **未知** |\n| 2027 资格状态 | `eligible`（仅已建模条件） | `unknown` |\n| 最低分数据 | 三年均缺失 | 三年均缺失 |\n| 历史计划数 | 三年均缺失（仅 2027 快照 12 人） | 三年均缺失 |\n| 学制 | 缺失 | 缺失 |\n\n**结论提示**：粤城样本大学具备 2027 年度已核实规则，主要约束均可比对通过；南川样本大学目前只有 2024–2026 历史位次可作参考，**目标年度资格、选科、学费与中外合作属性均未核实**，若纳入草案须以显著缺口标注，不得视为已确认可报。两校历史最低分均无数据，任何以分数为依据的判断都缺乏支撑。",
+          "source_ids": [
+            "eval-history-1",
+            "eval-history-4"
+          ]
+        }
+      ],
+      "plans": [
+        {
+          "rows": [
+            {
+              "candidate_id": 1,
+              "university_id": "eval-school-1",
+              "university_name": "粤城样本大学",
+              "major_name": "计算机科学与技术",
+              "province": "广东",
+              "city": "广州",
+              "subject_type": "物理类",
+              "enrollment_type": "普通类",
+              "source_id": "eval-history-1",
+              "admission_history": [
+                {
+                  "year": 2024,
+                  "min_rank": 19000
+                },
+                {
+                  "year": 2025,
+                  "min_rank": 21000
+                },
+                {
+                  "year": 2026,
+                  "min_rank": 20000
+                }
+              ],
+              "differences": [],
+              "unverified": [
+                "专业组与正式填报规则"
+              ],
+              "historical_risk": {
+                "candidate_id": 1,
+                "source_id": "eval-history-1",
+                "status": "ok",
+                "method": "median_of_last_three_recorded_years",
+                "target_year": 2027,
+                "years": [
+                  2024,
+                  2025,
+                  2026
+                ],
+                "valid_rank_years": [
+                  2024,
+                  2025,
+                  2026
+                ],
+                "reference_rank": 20000,
+                "min_rank": 19000,
+                "max_rank": 21000,
+                "rank_volatility": 816.5,
+                "rank_trend": "easier",
+                "user_rank": 20000,
+                "rank_margin": 0,
+                "reference_to_user_ratio": 1.0,
+                "annual_comparisons": [
+                  {
+                    "year": 2024,
+                    "historical_min_rank": 19000,
+                    "rank_margin": -1000
+                  },
+                  {
+                    "year": 2025,
+                    "historical_min_rank": 21000,
+                    "rank_margin": 1000
+                  },
+                  {
+                    "year": 2026,
+                    "historical_min_rank": 20000,
+                    "rank_margin": 0
+                  }
+                ],
+                "warnings": [
+                  "历史位次跨年仅作启发式比较，不是录取概率，不证明当年资格"
+                ]
+              },
+              "qualification": {
+                "status": "eligible",
+                "target_year": 2027,
+                "policy_ids": [
+                  "eval-policy-1"
+                ],
+                "sources": [
+                  {
+                    "policy_id": "eval-policy-1",
+                    "url": "https://sample-a.example/admissions/2027",
+                    "title": "合成招生规则",
+                    "reviewed_by": "eval-reviewer"
+                  }
+                ],
+                "data_version": "a0a2035cc3b145c5caa049f12b17bbadfc859f84b28be37ad3ed4c920cb57b6a",
+                "checks": [
+                  "已核对必选科目",
+                  "目标年度存在招生计划",
+                  "已核实年度总费用不超过预算"
+                ],
+                "missing": [],
+                "differences": [],
+                "rule_snapshots": [
+                  {
+                    "university_id": "eval-school-1",
+                    "major_name": "计算机科学与技术",
+                    "enrollment_type": "普通类",
+                    "province": "广东",
+                    "subject_type": "物理类",
+                    "policy_id": "eval-policy-1",
+                    "target_year": 2027,
+                    "group_code": "201",
+                    "required_subjects": [
+                      "物理",
+                      "化学"
+                    ],
+                    "enrollment_count": 12,
+                    "annual_tuition": 6000,
+                    "annual_total_cost": 20000,
+                    "campus": "主校区",
+                    "source_url": "https://sample-a.example/admissions/2027",
+                    "source_title": "合成招生规则",
+                    "reviewed": true,
+                    "reviewed_by": "eval-reviewer"
+                  }
+                ],
+                "scope": "仅检查已建模条件，不能代替官方报考资格审核",
+                "group_code": "201",
+                "annual_tuition": 6000,
+                "annual_total_cost": 20000,
+                "enrollment_count": 12,
+                "campus": "主校区"
+              },
+              "eligibility": "eligible",
+              "reason": "广州（不在排除城市深圳内，符合城市约束）。2027 规则已核实并经人工复核（policy_id eval-policy-1）：专业组 201，选科要求物理+化学，考生「物理/化学/地理」满足；广东物理类计划 12 人；年度学费 6000 元、年度总费用 20000 元，未超 30000 元预算上限；招生类型普通类，未见中外合作/高收费标识。资格状态 eligible。历史位次 2024=19000、2025=21000、2026=20000，中位参考位次 20000，与考生位次 20000 差额 0，趋势 easier。因目标年度规则完整可核且位次口径与考生持平，列为第 1 位、本表唯一已核实候选。",
+              "tradeoffs": "差额为 0 表示历年最低位次恰落在考生位次附近，没有任何位次余量；三年波动 816.5、区间 19000–21000，任一年实际线可能略高于考生位次。2024–2026 投档最低分与历史计划数全部缺失，无法用分数或规模变化交叉验证，判断只能依赖位次口径。学制未在规则快照中给出；is_sino_foreign 字段为空值，中外合作属性仅由招生类型「普通类」间接推断，未显式标注；专业组 201 内组内调剂、体检、单科要求等正式填报细则未核实；官网招生章程与学费标准未检索到匹配来源。eligible 仅代表已建模条件通过，不等于全部官方报考要求已核实，不可据此承诺可报考。",
+              "source_ids": [
+                "eval-history-1"
+              ]
+            },
+            {
+              "candidate_id": 4,
+              "university_id": "eval-school-4",
+              "university_name": "南川样本大学",
+              "major_name": "计算机科学与技术",
+              "province": "广东",
+              "city": "佛山",
+              "subject_type": "物理类",
+              "enrollment_type": "普通类",
+              "source_id": "eval-history-4",
+              "admission_history": [
+                {
+                  "year": 2024,
+                  "min_rank": 27000
+                },
+                {
+                  "year": 2025,
+                  "min_rank": 25500
+                },
+                {
+                  "year": 2026,
+                  "min_rank": 26000
+                }
+              ],
+              "differences": [],
+              "unverified": [
+                "缺少适用年度且经过核实的招生规则",
+                "专业组与正式填报规则",
+                "学费与预算"
+              ],
+              "historical_risk": {
+                "candidate_id": 4,
+                "source_id": "eval-history-4",
+                "status": "ok",
+                "method": "median_of_last_three_recorded_years",
+                "target_year": 2027,
+                "years": [
+                  2024,
+                  2025,
+                  2026
+                ],
+                "valid_rank_years": [
+                  2024,
+                  2025,
+                  2026
+                ],
+                "reference_rank": 26000,
+                "min_rank": 25500,
+                "max_rank": 27000,
+                "rank_volatility": 623.61,
+                "rank_trend": "harder",
+                "user_rank": 20000,
+                "rank_margin": 6000,
+                "reference_to_user_ratio": 1.3,
+                "annual_comparisons": [
+                  {
+                    "year": 2024,
+                    "historical_min_rank": 27000,
+                    "rank_margin": 7000
+                  },
+                  {
+                    "year": 2025,
+                    "historical_min_rank": 25500,
+                    "rank_margin": 5500
+                  },
+                  {
+                    "year": 2026,
+                    "historical_min_rank": 26000,
+                    "rank_margin": 6000
+                  }
+                ],
+                "warnings": [
+                  "历史位次跨年仅作启发式比较，不是录取概率，不证明当年资格"
+                ]
+              },
+              "qualification": {
+                "status": "unknown",
+                "target_year": 2027,
+                "policy_ids": [],
+                "sources": [],
+                "data_version": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+                "checks": [],
+                "missing": [
+                  "缺少适用年度且经过核实的招生规则"
+                ],
+                "differences": [],
+                "rule_snapshots": [],
+                "scope": "仅检查已建模条件，不能代替官方报考资格审核"
+              },
+              "eligibility": "unknown",
+              "reason": "【待核实风险项，不计为已确认可报】佛山（不在排除城市深圳内）。2027 目标年度无任何已核实招生规则，资格状态 unknown：选考科目要求、学费与年度总费用、广东物理类计划数、专业组代码、是否中外合作办学全部未知，因此选科匹配、预算≤30000 元、不接受中外合作三项硬约束均无法判定。仅有 2024–2026 历史位次可参考：2024=27000、2025=25500、2026=26000，中位参考位次 26000，与考生位次 20000 差额 +6000，趋势 harder。按用户确认范围保留为第 2 条，其位置由历史位次差额与未核实状态共同决定，不代表可填报。",
+              "tradeoffs": "位次差额 +6000 仅是近三年历史口径的启发式比较，不是录取概率，也不证明当年报考资格；且该校 2027 是否要求化学等科目、总费用是否超预算、是否为中外合作或高收费项目均未核实，一旦补查结果为不满足，本行将被硬约束隔离出正式草案。2024–2026 投档最低分与计划数全部缺失，学制未知，无法作分数或规模层面校验；官网招生章程、学费标准与选科要求的公开资料多次检索均无匹配来源，历史来源原文亦不可读取补齐细节。在补齐 2027 规则前，本行只能作为测试占位候选，须由招生角色补查后再评估。",
+              "source_ids": [
+                "eval-history-4"
+              ]
+            }
+          ],
+          "review_id": "artifact_bb15399b3071451098f1311669c7a48d"
+        }
+      ]
+    }
+  ],
+  "not_run": [],
+  "passed_basis": "自动断言，人工复核另记"
+}

@@ -3,7 +3,10 @@ import hashlib
 import json
 import os
 import re
+import time
+from functools import lru_cache
 from urllib.parse import urlparse
+from pathlib import Path
 
 import httpx
 from sqlalchemy import case, select, func, tuple_
@@ -27,11 +30,16 @@ async def search_web(query):
     key = os.getenv('TAVILY_API_KEY', '').strip()
     if not key:
         return {'ok': False, 'error': 'search_not_configured', 'sources': []}
+    domains = re.findall(r'(?:^|\s)site:([a-zA-Z0-9.-]+)(?=\s|$)', query)
+    options = {'search_depth': 'basic'}
+    if domains:
+        query = re.sub(r'(?:^|\s)site:[a-zA-Z0-9.-]+(?=\s|$)', '', query).strip()
+        options = {'search_depth': 'advanced', 'include_domains': domains}
     try:
         async with httpx.AsyncClient(timeout=25, follow_redirects=False) as client:
             response = await client.post('https://api.tavily.com/search',
                 headers={'Authorization': f'Bearer {key}'}, json={
-                    'query': query, 'max_results': 5, 'search_depth': 'basic',
+                    'query': query, 'max_results': 5, **options,
                     'include_answer': False, 'include_raw_content': False})
             response.raise_for_status()
         payload = response.json()
@@ -75,9 +83,45 @@ async def search_web(query):
     return {'ok': True, 'sources': sources, 'returned': len(sources)}
 
 
+@lru_cache(maxsize=4)
+def cached_history_major_catalog(sessions, refresh_window):
+    with sessions() as db:
+        query = select(AdmissionRecord.province, AdmissionRecord.subject_type, AdmissionRecord.major_name).join(
+            University, University.university_id == AdmissionRecord.university_id).distinct()
+        return tuple(tuple(row) for row in db.execute(query))
+
+
+@lru_cache(maxsize=1)
+def school_directory_hosts():
+    path = Path(__file__).resolve().parents[1] / 'database' / 'school_domains.json'
+    directories = json.loads(path.read_text())['directories']
+    return {school: host for directory in directories for school, host in directory['schools'].items()}
+
+
+def school_website_host(school):
+    if host := school_directory_hosts().get(school):
+        return host
+    with SessionLocal() as db:
+        website = db.scalar(select(University.official_website).where(University.name == school))
+    if not website:
+        return ''
+    host = urlparse(website if '://' in website else '//' + website).hostname or ''
+    return host.lower().removeprefix('www.') if '.' in host else ''
+
+
+def history_major_catalog():
+    return cached_history_major_catalog(SessionLocal, int(time.monotonic() // 300))
+
+
+def history_major_names(catalog, province='', subject_type=''):
+    return sorted({name for region, subject, name in catalog
+                   if name and (not province or province == region) and (not subject_type or subject_type == subject)})
+
+
 def query_history(major='', offset=0, *, school='', city='', subject_type='',
                   enrollment_type='', years=None, limit=20, province='广东',
-                  near_rank=None, target_year=None, history_candidate_id=None):
+                  near_rank=None, target_year=None, history_candidate_id=None, major_names=(),
+                  candidate_pairs=(), history_candidate_ids=()):
     """Page program groups, then fetch their complete history as immutable snapshots.
 
     Year filters select groups; histories retain all recorded years so a narrower
@@ -111,6 +155,10 @@ def query_history(major='', offset=0, *, school='', city='', subject_type='',
         for column, value in ((AdmissionRecord.major_name, args.major), (University.name, args.school)):
             if value:
                 base = base.where(column.contains(value, autoescape=True))
+        if major_names:
+            base = base.where(AdmissionRecord.major_name.in_(major_names))
+        if candidate_pairs:
+            base = base.where(tuple_(University.name, AdmissionRecord.major_name).in_(candidate_pairs))
         if args.city:
             city = city_name(args.city)
             base = base.where(University.city.in_([args.city, city, city + '市', city + '特别行政区']))
@@ -123,6 +171,8 @@ def query_history(major='', offset=0, *, school='', city='', subject_type='',
             base = base.having(func.max(AdmissionRecord.year.in_(args.years)) == 1)
         if history_candidate_id is not None:
             base = base.having(candidate_id == history_candidate_id)
+        if history_candidate_ids:
+            base = base.having(candidate_id.in_(history_candidate_ids))
         ordering = [candidate_id]
         if near_rank is not None:
             observed_rank = func.max(case((AdmissionRecord.year == rank_year, AdmissionRecord.min_rank)))

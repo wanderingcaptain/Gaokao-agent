@@ -6,6 +6,8 @@ from contracts.admissions import AdmissionPolicyInput
 from contracts.storage import digest
 
 SCOPE_KEYS = ('university_id', 'major_name', 'enrollment_type', 'province', 'subject_type', 'target_year')
+POLICY_FIELDS = {'required_subjects': '选科要求', 'enrollment_count': '招生计划', 'annual_tuition': '学费',
+                 'annual_total_cost': '年度总费用', 'campus': '校区', 'other_requirements': '其他报考要求'}
 
 
 def import_policies(db, payloads):
@@ -79,10 +81,12 @@ def assess(candidate, profile, target_year, policies):
     if len(group_codes) > 1:
         result['missing'] = ['同专业有多个专业组，需明确目标招生单位']
         return result
-    substantive = ('group_code', 'required_subjects', 'enrollment_count', 'annual_tuition',
-                   'annual_total_cost', 'campus', 'other_requirements')
-    if len({digest({k: p.get(k) for k in substantive}) for p in active}) > 1:
-        result.update(status='conflicting', missing=['同一招生单位的已核实规则存在冲突'])
+    if len({digest({field: p.get(field) for field in POLICY_FIELDS}) for p in active}) > 1:
+        conflicts = [{'field': field, 'label': label, 'claims': [
+            {'value': p.get(field), 'policy_id': p['policy_id'], 'source_url': p['source_url']} for p in active]}
+            for field, label in POLICY_FIELDS.items() if len({digest(p.get(field)) for p in active}) > 1]
+        result.update(status='conflicting', missing=['同一招生单位的已核实规则存在冲突'],
+                      group_code=active[0].get('group_code'), conflicts=conflicts)
         return result
     rule = active[0]
     for key in ('province', 'subject_type'):
@@ -92,13 +96,13 @@ def assess(candidate, profile, target_year, policies):
             result['differences'].append('考生省份或科类与招生规则不符')
     required = rule.get('required_subjects')
     selected = basic.get('selected_subjects')
+    selected_subjects = {s.replace('思想政治', '政治') for s in (selected or [])}
     if required is None:
         result['missing'].append('具体选科要求尚未核实')
     elif required and not selected:
         result['missing'].append('缺少考生实际选科')
-    elif required and not {s.replace('思想政治', '政治') for s in required}.issubset(
-            {s.replace('思想政治', '政治') for s in selected}):
-        result['differences'].append('考生选科不满足必选科目')
+    elif missing_subjects := [s for s in required if s.replace('思想政治', '政治') not in selected_subjects]:
+        result['differences'].append('考生缺少必选科目' + '、'.join(missing_subjects))
     else:
         result['checks'].append('已核对必选科目')
     if not rule.get('group_code'):
@@ -112,7 +116,8 @@ def assess(candidate, profile, target_year, policies):
     budget = constraints.get('annual_budget_max')
     total, tuition = rule.get('annual_total_cost'), rule.get('annual_tuition')
     if budget is not None and (total is not None and total > budget or tuition is not None and tuition > budget):
-        result['differences'].append('已核实费用超过年度预算')
+        label, amount = ('年度总费用', total) if total is not None and total > budget else ('年度学费', tuition)
+        result['differences'].append(f'已核实{label} {amount:,} 元，超过年度预算 {budget:,} 元')
     elif budget is not None and total is None:
         result['missing'].append('学费之外费用未核实，无法确认年度总预算')
     elif budget is None:

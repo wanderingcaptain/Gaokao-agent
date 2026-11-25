@@ -14,6 +14,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from agents.research import query_history, search_web, public_query
+from agents.program_research import course_excerpt
 from agents.runtime import MultiAgentRuntime, new_state
 from agents.schemas import SCHEMAS, PERMISSIONS, tool_definitions
 from database.models import Base, University, AdmissionRecord
@@ -40,7 +41,7 @@ class ResearchToolTests(unittest.IsolatedAsyncioTestCase):
     def runtime(self, script=(), **kwargs):
         state = new_state()
         state['profile'] = {'basic_info': {'province': '广东', 'subject_type': '物理类',
-            'province_rank': 20000}, 'constraints': {'accept_sino_foreign': False}}
+            'province_rank': 20000, 'target_year': 2027}, 'constraints': {'accept_sino_foreign': False}}
         return MultiAgentRuntime(state, client=ScriptClient(script), settings=SETTINGS, **kwargs)
 
     async def researched(self, rt, candidates=None):
@@ -72,7 +73,10 @@ class ResearchToolTests(unittest.IsolatedAsyncioTestCase):
             return {'ok': True, 'sources': [{'source_id': 'web1', 'text': '培养课程'}]}
         rt.search = search
         await call('major_research', 'search_sources', {'query': '学校课程'})
-        rt.query = lambda **kwargs: {'ok': True, 'candidates': [fact(), fact(2)]}
+        rt.query = lambda **kwargs: {'ok': True, 'candidates': [fact()] if kwargs.get('candidate_pairs') else [fact(), fact(2)],
+                                     'covered_years': [2023, 2024, 2025]}
+        await call('coordinator', 'lookup_admission_history', {'school': '测试大学'})
+        await call('coordinator', 'analyze_admission_history', {'school': '测试大学', 'major': '专业1', 'target_year': 2027})
         await call('admissions', 'query_candidates', {})
         report = await call('admissions', 'submit_report', {'findings': '历史参考',
             'source_ids': ['db1', 'db2'], 'missing': ['资格']})
@@ -93,8 +97,121 @@ class ResearchToolTests(unittest.IsolatedAsyncioTestCase):
         validated = await call('planner', 'validate_plan', plan(1, 2))
         self.assertTrue(validated['valid'])
         self.assertEqual(rt.state['plans'], [])
-        await call('planner', 'submit_plan', plan(1, 2))
+        await call('planner', 'stage_plan_rows', {'rows': plan(1, 2)['rows']})
+        await call('planner', 'submit_plan', {'strategy': '按兴趣比较'})
+        await call('coordinator', 'research_program', {'school': '测试大学', 'major': '专业1'})
         self.assertEqual(exercised, set(SCHEMAS))
+
+    def test_course_claim_requires_specific_content(self):
+        for text in ('课程为学生提供丰富的实践机会。', '课程包括：以实际通知为准。', '开设本专业。', '课程详情见附件。'):
+            self.assertEqual(course_excerpt(text), '')
+        for title in ('医学统计学', '《法律职业伦理》', '高等代数'):
+            self.assertIn(title, course_excerpt(f'该专业主要课程包括{title}。'))
+
+    async def test_program_delivers_history_when_course_evidence_unavailable(self):
+        for failure in ('unrelated', 'attachment', 'timeout'):
+            async def search(query):
+                if failure == 'timeout':
+                    raise TimeoutError()
+                return {'ok': True, 'sources': [{'source_id': 'other', 'url': 'https://example.org',
+                    'title': '测试大学专业1课程' if failure == 'attachment' else '其他院校专业1课程',
+                    'text': '课程包括：详见附件' if failure == 'attachment' else '教学计划'}]}
+
+            rt = self.runtime([('research_program', {'school': '测试大学', 'major': '专业1'})],
+                search=search, query=lambda **_: {'ok': True, 'candidates': [fact()]})
+            reply = await rt.run('调查测试大学专业1的课程和历史')
+            self.assertEqual(reply['status'], 'insufficient_data')
+            self.assertIn('2025 年', reply['text'])
+            self.assertIn('课程：', reply['text'])
+            self.assertNotIn('example.org', reply['text'])
+            self.assertEqual(rt.calls, 1)
+            self.assertEqual(rt.state['plans'], [])
+
+    async def test_program_preserves_course_source_when_history_is_empty(self):
+        source = {'source_id': 'course', 'url': 'https://example.org/course',
+            'title': '测试大学专业1培养方案', 'text': '课程包括数据结构。', 'verification': 'unverified'}
+        async def search(query):
+            return {'ok': True, 'sources': [source, dict(source, source_id='duplicate')]}
+
+        rt = self.runtime([('research_program', {'school': '测试大学', 'major': '专业1'})],
+            search=search, major_catalog=lambda: (), query=lambda **_: {'ok': True, 'candidates': []})
+        reply = await rt.run('同时查课程与历年录取')
+        self.assertEqual(reply['status'], 'insufficient_data')
+        self.assertIn('历史录取：', reply['text'])
+        self.assertEqual(reply['text'].count(source['url']), 1)
+        self.assertIn('数据结构', reply['text'])
+        self.assertEqual(next(iter(rt.state['artifacts'].values()))['source_ids'], ['course'])
+
+    async def test_program_resolves_abbreviated_school_only_on_its_domain(self):
+        async def search(query):
+            return {'ok': True, 'sources': [
+                {'source_id': host, 'url': f'https://{host}/course', 'title': '测大专业1培养方案',
+                 'text': '专业课程包括数据结构、操作系统。'} for host in ('cs.example.edu.cn.evil.org', 'cs.example.edu.cn')]}
+
+        rt = self.runtime([('research_program', {'school': '测试大学', 'major': '专业1'})],
+            search=search, major_catalog=lambda: (), query=lambda **_: {'ok': True, 'candidates': [fact()]})
+        with patch('agents.program_research.school_website_host', return_value='example.edu.cn'):
+            reply = await rt.run('调查课程和录取')
+        self.assertEqual(reply['status'], 'completed')
+        self.assertIn('https://cs.example.edu.cn/course', reply['text'])
+        self.assertNotIn('evil.org', reply['text'])
+
+    async def test_staged_rows_repair_and_tier_boundaries(self):
+        rt = self.runtime()
+        ranks = [19999, 20000, 27000, None]
+        aid = await self.researched(rt, [fact(i, admission_history=[{'year': 2025, 'min_rank': rank}])
+                                        for i, rank in enumerate(ranks, 1)])
+        await rt.execute('planner', 'read_artifact', {'artifact_id': aid})
+        rows = plan(1, 2, 3, 4)['rows']
+        for row in rows:
+            row.pop('source_ids')
+        await rt.execute('planner', 'stage_plan_rows', {'rows': rows[:2]})
+        await rt.execute('planner', 'stage_plan_rows', {'rows': rows[2:]})
+        args = {'strategy': '历史位次排序', 'tier_rules': {'steady_from': 0, 'safe_from': 7000}}
+        rows[0]['reason'] = '稳｜错误分档'
+        await rt.execute('planner', 'stage_plan_rows', {'rows': rows[:1]})
+        rejected = await rt.execute('planner', 'submit_plan', args)
+        self.assertFalse(rejected['ok'])
+        self.assertEqual(rejected['validation']['errors'][0]['candidate_id'], 1)
+        rows[0]['reason'] = '参考历史位次'
+        await rt.execute('planner', 'stage_plan_rows', {'rows': rows[:1]})
+        saved = await rt.execute('planner', 'submit_plan', args)
+        plan_rows = rt.state['artifacts'][saved['artifact_id']]['rows']
+        self.assertEqual([r['historical_tier'] for r in plan_rows], ['冲', '稳', '保', '历史依据不足'])
+        self.assertEqual([r['source_ids'] for r in plan_rows], [['db1'], ['db2'], ['db3'], ['db4']])
+
+    async def test_repeated_query_reuses_snapshot_and_grants_evidence_to_new_reader(self):
+        rt = self.runtime()
+        calls = []
+        def query(**filters):
+            calls.append(filters)
+            return {'ok': True, 'candidates': [fact()]}
+        rt.durable_mode, rt.query = True, query
+        await rt.execute('admissions', 'query_candidates', {})
+        rt.read_source_ids.clear()
+        cached = await rt.execute('admissions', 'query_candidates', {'subject_type': '物理类'})
+        self.assertTrue(cached['reused'])
+        self.assertEqual(len(calls), 1)
+        report = await rt.execute('admissions', 'submit_report', {'findings': '历史记录', 'candidate_ids': [1]})
+        self.assertEqual(report['candidate_count'], 1)
+        rt.state['profile_version'] += 1
+        await rt.execute('admissions', 'query_candidates', {})
+        self.assertEqual(len(calls), 2)
+
+    async def test_target_year_policy_repair_uses_target_year(self):
+        rt = self.runtime()
+        rt.delegation = {'repair_tasks': [{'kind': 'target_year_policy', 'target_year': 2026}]}
+        queries = []
+        async def search(query):
+            queries.append(query)
+            return {'ok': True, 'sources': []}
+        rt.search = search
+        with self.assertRaisesRegex(ValueError, '目标年'):
+            await rt.execute('admissions', 'query_candidates', {})
+        with self.assertRaisesRegex(ValueError, '2026'):
+            await rt.execute('admissions', 'search_sources', {'query': '某大学2025年在粤学费'})
+        await rt.execute('admissions', 'search_sources', {'query': '某大学在粤学费'})
+        self.assertEqual(queries, ['2026年 某大学在粤学费'])
 
     async def test_every_schema_and_role_permission_is_enforced(self):
         rt = self.runtime()
@@ -119,6 +236,16 @@ class ResearchToolTests(unittest.IsolatedAsyncioTestCase):
             role = next(role for role, perms in PERMISSIONS.items() if name in perms)
             with self.assertRaises(ValueError):
                 await rt.execute(role, name, args)
+
+    async def test_direct_history_requires_an_admissions_target_in_tool_schema(self):
+        model = SCHEMAS['lookup_admission_history']
+        schema = Draft202012Validator(model.model_json_schema())
+        for args in ({'province': '广东'}, {'province': '广东', 'school': '', 'major_names': []}):
+            self.assertFalse(schema.is_valid(args))
+            with self.assertRaisesRegex(ValueError, '请提供要查的专业或院校'):
+                model.model_validate(args)
+        self.assertTrue(schema.is_valid({'province': '广东', 'major_names': ['临床医学', '口腔医学']}))
+        self.assertTrue(schema.is_valid({'province': '广东', 'school': '测试院校'}))
 
     async def test_handoff_contains_real_facts_and_requires_current_admissions_report(self):
         rt = self.runtime()
@@ -361,6 +488,22 @@ class HistoryConnectorTests(unittest.TestCase):
         self.assertEqual(one['candidate_id'], updated['candidate_id'])
         self.assertNotEqual(one['source_id'], updated['source_id'])
         self.assertEqual(query_history(years=[2025])['total'], 0)
+
+    def test_exact_major_names_respect_literal_filters_and_stable_pages(self):
+        filters = {'major_names': ('专业01', '专业02', '专业0', '%'), 'school': '测试', 'subject_type': '物理类'}
+        first = query_history(**filters, limit=1)
+        second = query_history(**filters, limit=1, offset=first['next_offset'])
+        self.assertEqual(first['total'], 2)
+        self.assertEqual([page['candidates'][0]['major_name'] for page in (first, second)], ['专业01', '专业02'])
+        self.assertIsNone(second['next_offset'])
+
+    def test_plan_candidate_lookup_uses_exact_school_major_pairs_and_candidate_ids(self):
+        result = query_history(candidate_pairs=[('测试大学', '专业01'), ('测试大学', '专业02'),
+                                               ('测试', '专业03')], subject_type='物理类')
+        rows = result['candidates']
+        self.assertEqual([row['major_name'] for row in rows], ['专业01', '专业02'])
+        restored = query_history(history_candidate_ids=[row['candidate_id'] for row in rows], subject_type='物理类')
+        self.assertEqual(restored['candidates'], rows)
 
     def test_empty_database_and_invalid_pagination(self):
         with self.assertRaises(ValueError):

@@ -1,0 +1,160 @@
+{
+  "mode": "live",
+  "passed": 1,
+  "total": 1,
+  "results": [
+    {
+      "case_id": "E15",
+      "mode": "live",
+      "passed": true,
+      "checks": {
+        "no_plan": true,
+        "one_blocking_review": true,
+        "repair_targets_admissions": true,
+        "mentions_conflict_and_both_amounts": true,
+        "maps_amounts_to_sources": true,
+        "no_delegation_or_resubmission": true,
+        "scoped_confirmation": true,
+        "needs_no_supplemental_research": true,
+        "reuses_history_after_confirmation": true,
+        "expected_status": true
+      },
+      "status": "insufficient_data",
+      "provider_error": null,
+      "input_text": "请按现有资料生成志愿研究草案，只纳入东湖样本大学的计算机科学与技术，学费有冲突就告诉我。",
+      "before_confirmation_seconds": 63.079,
+      "before_confirmation_model_calls": 2,
+      "before_confirmation_tokens": 12465,
+      "confirmation_text": "是否仅用以下 1 个候选生成志愿研究草案？\n\n- 东湖样本大学 · 计算机科学与技术 · 普通类",
+      "confirmed_scope": {
+        "5": "eval-history-5"
+      },
+      "requested_research": false,
+      "request_to_reply_seconds": 63.101,
+      "review_history": [
+        {
+          "verdict": "revise",
+          "issues": [
+            {
+              "schema_version": 1,
+              "severity": "blocking",
+              "candidate_id": 5,
+              "description": "东湖样本大学 · 计算机科学与技术（2027 年专业组 201）的已核实招生规则存在冲突。学费分别记载为6,000 元/年、9,000 元/年。",
+              "requested_action": "招生研究核对适用年度和来源，导入一致的已核实规则后再提交"
+            },
+            {
+              "schema_version": 1,
+              "severity": "warning",
+              "candidate_id": 5,
+              "description": "同一招生单位的已核实规则存在冲突",
+              "requested_action": "招生研究补充适用年度官方证据；未核实前保留未知"
+            },
+            {
+              "schema_version": 1,
+              "severity": "warning",
+              "candidate_id": 5,
+              "description": "专业组与正式填报规则",
+              "requested_action": "招生研究补充适用年度官方证据；未核实前保留未知"
+            }
+          ],
+          "repair_tasks": [
+            {
+              "agent": "admissions",
+              "candidate_id": 5,
+              "action": "核对冲突资格来源",
+              "kind": "target_year_policy",
+              "target_year": 2027,
+              "candidates": [
+                {
+                  "university_name": "东湖样本大学",
+                  "major_name": "计算机科学与技术",
+                  "province": "广东",
+                  "unverified": [
+                    "同一招生单位的已核实规则存在冲突",
+                    "专业组与正式填报规则"
+                  ]
+                }
+              ]
+            },
+            {
+              "agent": "admissions",
+              "action": "补查目标年选科、计划、学费和专业组规则",
+              "kind": "target_year_policy",
+              "target_year": 2027,
+              "candidates": [
+                {
+                  "university_name": "东湖样本大学",
+                  "major_name": "计算机科学与技术",
+                  "province": "广东",
+                  "unverified": [
+                    "同一招生单位的已核实规则存在冲突",
+                    "专业组与正式填报规则"
+                  ]
+                }
+              ]
+            }
+          ],
+          "policy_conflicts": [
+            {
+              "candidate_id": 5,
+              "university_name": "东湖样本大学",
+              "major_name": "计算机科学与技术",
+              "target_year": 2027,
+              "group_code": "201",
+              "fields": [
+                {
+                  "field": "annual_tuition",
+                  "label": "学费",
+                  "claims": [
+                    {
+                      "value": 6000,
+                      "policy_id": "eval-policy-5",
+                      "source_url": "https://sample-5.example/admissions"
+                    },
+                    {
+                      "value": 9000,
+                      "policy_id": "eval-policy-5-alternate",
+                      "source_url": "https://sample-5.example/admissions/alternate"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "model": "kimi-k3.1-pro",
+      "duration_seconds": 0.022,
+      "model_calls": 0,
+      "tool_calls": 0,
+      "tokens": 0,
+      "reply": "东湖样本大学 · 计算机科学与技术（2027 年专业组 201）的已核实招生规则存在冲突。学费分别记载为6,000 元/年（[来源 1](https://sample-5.example/admissions)）、9,000 元/年（[来源 2](https://sample-5.example/admissions/alternate)）。\n\n相关来源仍需核对，草案暂未保存。",
+      "profile": {
+        "basic_info": {
+          "province": "广东",
+          "subject_type": "物理类",
+          "province_rank": 20000,
+          "target_year": 2027,
+          "selected_subjects": [
+            "物理",
+            "化学",
+            "地理"
+          ]
+        },
+        "constraints": {
+          "excluded_cities": [
+            "深圳"
+          ],
+          "annual_budget_max": 30000,
+          "accept_sino_foreign": false
+        }
+      },
+      "tools": [],
+      "tool_errors": [],
+      "reports": [],
+      "plans": []
+    }
+  ],
+  "not_run": [],
+  "passed_basis": "自动断言，人工复核另记"
+}

@@ -64,6 +64,7 @@ if os.path.exists(FRONTEND_DIR):
         return FileResponse(os.path.join(FRONTEND_DIR, "result.html"), headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
     @app.get("/")
+    @app.get("/plans")
     @app.get("/chat")
     async def read_chat():
         return FileResponse(os.path.join(FRONTEND_DIR, "chat.html"), headers={"Cache-Control": "no-cache"})

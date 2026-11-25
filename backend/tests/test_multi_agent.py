@@ -40,6 +40,10 @@ def candidate():
             'major_name': '计算机', 'enrollment_type': '普通类', 'city': '广州',
             'subject_type': '物理类', 'source_id': 'db1', 'min_rank': 20000}
 
+def plan_profile():
+    return {'basic_info': {'province': '广东', 'subject_type': '物理类',
+                           'province_rank': 20000, 'target_year': 2027}}
+
 class RuntimeTests(unittest.TestCase):
     def runtime(self, state, script=(), **kwargs):
         return MultiAgentRuntime(state, client=ScriptClient(script), settings=SETTINGS, **kwargs)
@@ -52,6 +56,113 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(len(runtime.client.requests), 2)
         self.assertEqual(runtime.execution['metrics'][-1]['output_kind'], 'text')
         self.assertEqual(state['conversation'][-1]['content'], reply)
+
+    def test_direct_history_finishes_without_delegation_or_a_second_model_call(self):
+        state = new_state()
+        state['profile'] = plan_profile()
+        calls = []
+
+        def query(**filters):
+            calls.append(filters)
+            return {'ok': True, 'total': 21, 'next_offset': 9, 'covered_years': [2024, 2025],
+                    'candidates': [{**candidate(), 'province': '广东', 'admission_history': [
+                        {'year': 2024, 'min_rank': 19000}, {'year': 2025, 'min_rank': 22000}]}]}
+
+        runtime = self.runtime(state, [('lookup_admission_history', {
+            'province': '广东省', 'major_names': ['计算机', '软件工程'], 'years': [2024], 'offset': 8})], query=query,
+            major_catalog=lambda: (('广东', '物理类', '计算机'), ('广东', '物理类', '软件工程')))
+        result = asyncio.run(runtime.run('看广东计算机相关专业 2024 年录取数据的下一页'))
+
+        self.assertEqual((result['status'], runtime.calls, runtime.tool_calls), ('completed', 1, 1))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]['province'], '广东')
+        self.assertEqual(calls[0]['subject_type'], '物理类')
+        self.assertEqual(calls[0]['major_names'], ['计算机', '软件工程'])
+        self.assertNotIn('near_rank', calls[0])
+        self.assertIn('本次查询专业：计算机、软件工程。', result['text'])
+        self.assertEqual(result['major_names'], ['计算机', '软件工程'])
+        self.assertIn('显示第 9 至 9 条', result['text'])
+        self.assertEqual(state['last_history_query']['next_offset'], 9)
+        self.assertFalse(state.get('subtasks'))
+        self.assertEqual(state['plans'], [])
+        report = state['artifacts'][result['artifact_id']]
+        self.assertEqual(report['source_ids'], ['db1'])
+        self.assertIn('2024 年 19,000 位', report['findings'])
+        self.assertNotIn('2025 年 22,000 位', report['findings'])
+
+    def test_empty_direct_history_finishes_and_reports_coverage(self):
+        state = new_state()
+        runtime = self.runtime(state, [('lookup_admission_history', {
+            'province': '广东', 'major_names': ['临床医学'], 'school': '未命中院校'})],
+            major_catalog=lambda: (('广东', '物理类', '临床医学'),),
+            query=lambda **_: {'ok': True, 'candidates': [], 'total': 0, 'covered_years': [2021, 2025]})
+        reply = asyncio.run(runtime.run('查广东未命中院校临床医学的历年录取'))
+        self.assertEqual((reply['status'], runtime.calls, runtime.tool_calls), ('completed', 1, 1))
+        self.assertIn('没有匹配记录', reply['text'])
+        self.assertIn('2021、2025', reply['text'])
+        self.assertIsNone(state['last_history_query']['next_offset'])
+        self.assertFalse(state.get('subtasks'))
+        self.assertEqual(state['artifacts'], {})
+
+    def test_direct_history_analysis_matches_school_and_major_and_uses_requested_year(self):
+        state = new_state()
+        state['profile'] = plan_profile()
+        state['profile']['basic_info']['target_year'] = 2028
+        history = [{'year': year, 'min_rank': rank} for year, rank in [(2024, 19000), (2025, 21000),
+                                                                     (2026, 20000), (2027, 10000)]]
+        calls = []
+
+        def query(**filters):
+            calls.append(filters)
+            return {'ok': True, 'candidates': [{**candidate(), 'province': '广东', 'admission_history': history}]}
+
+        runtime = self.runtime(state, [('analyze_admission_history', {
+            'school': '测试大学', 'major': '计算机', 'target_year': 2027})], query=query)
+        reply = asyncio.run(runtime.run('分析测试大学计算机在 2027 年前最近三条记录的位次中位数'))
+
+        self.assertEqual((reply['status'], runtime.calls, runtime.tool_calls), ('completed', 1, 1))
+        self.assertEqual(calls, [{'province': '广东', 'subject_type': '物理类', 'enrollment_type': '',
+                                  'candidate_pairs': [('测试大学', '计算机')], 'limit': 8}])
+        self.assertIn('中位数为 20,000 位', reply['text'])
+        report = state['artifacts'][reply['artifact_id']]
+        self.assertEqual(report['rank_analyses'], [{'candidate_id': 1, 'source_id': 'db1', 'target_year': 2027,
+            'years': [2024, 2025, 2026], 'valid_rank_years': [2024, 2025, 2026], 'reference_rank': 20000,
+            'minimum_ranks': history[:3]}])
+        self.assertNotIn('10,000 位', report['findings'])
+        self.assertEqual(state['sources']['db1']['admission_history'], history)
+        self.assertEqual(state['profile']['basic_info']['target_year'], 2028)
+        self.assertEqual(state['plans'], [])
+
+    def test_direct_history_analysis_reports_incomplete_rank_coverage(self):
+        state = new_state()
+        state['profile'] = plan_profile()
+        row = {**candidate(), 'province': '广东', 'admission_history': [
+            {'year': 2022, 'min_rank': 10000}, {'year': 2024, 'min_rank': None},
+            {'year': 2025, 'min_rank': 19000}, {'year': 2026, 'min_rank': 20001}]}
+        runtime = self.runtime(state, [('analyze_admission_history', {
+            'school': '测试大学', 'major': '计算机', 'target_year': 2027})],
+            query=lambda **_: {'ok': True, 'candidates': [row]})
+        reply = asyncio.run(runtime.run('测试大学计算机最低位次中位数'))
+
+        self.assertIn('19,500.5 位（按 2 个有效位次计算）', reply['text'])
+        report = state['artifacts'][reply['artifact_id']]
+        self.assertIn('2024 年 位次暂无', report['findings'])
+        self.assertNotIn('2022 年', report['findings'])
+
+    def test_direct_history_reports_unavailable_names_without_widening_lookup(self):
+        state = new_state()
+        state['profile'] = plan_profile()
+        runtime = self.runtime(state, [('lookup_admission_history', {'major_names': ['护理学']})],
+            major_catalog=lambda: (('广东', '历史类', '护理学'), ('广东', '物理类', '临床医学'),
+                                   ('广东', '物理类', '土木、水利与海洋工程')),
+            query=lambda **_: self.fail('省份和科类没有匹配专业时不能放宽查询'))
+        result = asyncio.run(runtime.run('只查护理学的历年录取'))
+        self.assertEqual(result['status'], 'completed')
+        self.assertIn('当前范围内未收录：护理学', result['text'])
+        messages = runtime.client.requests[0]['messages']
+        catalog = next(json.loads(message['content']) for message in messages if 'history_major_catalog' in message['content']
+                       and message['role'] == 'user')
+        self.assertEqual(catalog['history_major_catalog'], ['临床医学', '土木、水利与海洋工程'])
 
     def test_empty_model_response_still_requests_delivery(self):
         runtime = self.runtime(new_state(), [' ', '请补充省位次。'])
@@ -78,6 +189,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_four_agents_and_artifact_return_loop(self):
         state = new_state()
+        state['profile'] = plan_profile()
         state['pending']['approval'] = {'kind': 'plan', 'profile_version': 1}
         def latest(role):
             return next(aid for aid, a in state['artifacts'].items() if a['role'] == role)
@@ -108,12 +220,35 @@ class RuntimeTests(unittest.TestCase):
         plan = state['artifacts'][state['plans'][0]]
         self.assertTrue(plan['test_only'])
         self.assertEqual(plan['rows'][0]['eligibility'], 'unknown')
-        # Coordinator receives the actual persisted artifact reference, not a repeated investigation.
-        last = runtime.client.requests[-1]['messages']
-        self.assertTrue(any(m.get('role') == 'tool' and state['plans'][0] in m.get('content', '') for m in last))
+        self.assertEqual(reply['artifact_id'], state['plans'][0])
+        self.assertEqual(state['conversation'][-1]['artifact_id'], reply['artifact_id'])
+        self.assertIn('1 条候选', reply['text'])
+        self.assertEqual(state['trace'][-1]['tool'], 'submit_plan')
+        self.assertEqual(runtime.calls, len(script) - 1)
+
+    def test_authorized_plan_does_not_end_with_only_admissions_report(self):
+        state = new_state()
+        state['profile'] = plan_profile()
+        state['pending']['ok'] = {'kind': 'plan', 'profile_version': 1}
+        def report():
+            return next(a for a in state['artifacts'] if state['artifacts'][a]['role'] == 'admissions')
+        script = [
+            ('delegate_task', {'agent': 'admissions', 'goal': '查历史'}),
+            ('query_candidates', {}),
+            ('submit_report', {'findings': '有历史依据', 'candidate_ids': [1]}),
+            '调查已结束。',
+            lambda: ('delegate_task', {'agent': 'planner', 'goal': '生成草案', 'artifact_ids': [report()]}),
+            lambda: ('read_artifact', {'artifact_id': report()}),
+            ('submit_plan', {'strategy': '按历史位次', 'rows': [
+                {'candidate_id': 1, 'reason': '有历史资料', 'tradeoffs': '费用待核实'}]})]
+        runtime = self.runtime(state, script, query=lambda **_: {'ok': True, 'candidates': [candidate()]})
+        result = asyncio.run(runtime.run('确认制表', ['ok']))
+        self.assertEqual(result['artifact_id'], state['plans'][0])
+        self.assertTrue(runtime.execution['plan_handoff_reminded'])
 
     def test_confirmation_not_model_grant(self):
         state = new_state()
+        state['profile'] = plan_profile()
         runtime = self.runtime(state, [
             ('delegate_task', {'agent': 'planner', 'goal': '未经确认生成志愿表'}),
             ('request_confirmation', {'text': '是否生成计算机类志愿表？'})])
@@ -133,6 +268,26 @@ class RuntimeTests(unittest.TestCase):
         self.assertFalse({'request_confirmation', 'propose_memory'} & exposed)
         self.assertFalse(state['trace'][-1]['ok'])
         self.assertEqual(state['pending'], {})
+
+    def test_plan_card_waits_for_missing_profile_fields(self):
+        state = new_state()
+        state['profile'] = {'basic_info': {'province': '广东', 'province_rank': 10000,
+            'gaokao_score': 600}}
+        confirmation = ('request_confirmation', {'text': '按已核对的条件生成志愿表？'})
+        runtime = self.runtime(state, [('get_profile', {}), confirmation, '请补充科类和目标填报年份。'])
+        reply = asyncio.run(runtime.run('我想生成一份志愿表，还需要什么信息？'))
+        self.assertEqual(reply['status'], 'completed')
+        self.assertEqual(state['pending'], {})
+        self.assertFalse(state['trace'][-1]['ok'])
+        messages = runtime.client.requests[-1]['messages']
+        self.assertIn('科类、目标填报年份', messages[-1]['content'])
+
+        text = '物理类，目标填报年份是 2027 年。'
+        followup = self.runtime(state, [('update_profile', {'quote': text, 'subject_type': '物理类',
+            'target_year': 2027}), ('get_profile', {}), confirmation])
+        reply = asyncio.run(followup.run(text))
+        self.assertEqual(reply['status'], 'waiting')
+        self.assertEqual(state['pending'][reply['confirmation_id']]['kind'], 'plan')
 
     def test_permissions_and_fabricated_sources(self):
         runtime = self.runtime(new_state())
@@ -174,6 +329,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_explicit_history_plan_runs_planner_with_confirmed_database_evidence(self):
         state = new_state()
+        state['profile'] = plan_profile()
         first = self.runtime(state, [('request_confirmation', {'text': '拟定所选候选草案？'})])
         first.history_candidate_id = 1
         first.history_plan = True
@@ -190,6 +346,73 @@ class RuntimeTests(unittest.TestCase):
         plan = state['artifacts'][state['plans'][0]]
         self.assertEqual(plan['rows'][0]['eligibility'], 'unknown')
         self.assertEqual(plan['source_ids'], ['db1'])
+
+    def test_named_candidate_plan_locks_scope_and_reuses_evidence(self):
+        selected = [{**candidate(), 'province': '广东'},
+                    {**candidate(), 'candidate_id': 4, 'university_id': 'u4', 'university_name': '第四大学',
+                     'province': '广东', 'source_id': 'db4'}]
+        decoy = {**candidate(), 'candidate_id': 2, 'university_id': 'u2', 'university_name': '第三大学',
+                 'province': '广东', 'source_id': 'db2'}
+        names = [{'school': c['university_name'], 'major': c['major_name']} for c in selected]
+
+        def submission(ids):
+            return ('submit_plan', {'strategy': '以历史为参考', 'rows': [
+                {'candidate_id': cid, 'reason': '参考历史录取', 'tradeoffs': '当年资格待核实'} for cid in ids]})
+
+        for include_decoy in (False, True):
+            with self.subTest(include_decoy=include_decoy):
+                state = new_state()
+                state['profile'] = plan_profile()
+                queries = []
+
+                def query(**filters):
+                    queries.append(filters)
+                    return {'ok': True, 'candidates': [*selected, decoy]}
+
+                first = self.runtime(state, [('request_confirmation', {'text': '拟研究草案？',
+                    'candidate_names': names})], query=query)
+                first.store_candidates([decoy])
+                reply = asyncio.run(first.run('只纳入测试大学和第四大学的计算机专业，拟研究草案。'))
+                self.assertEqual(reply['status'], 'waiting')
+                self.assertIn('第四大学', reply['text'])
+                self.assertNotIn('第三大学', reply['text'])
+                self.assertEqual(state['pending'][reply['confirmation_id']]['candidate_sources'], {'1': 'db1', '4': 'db4'})
+                self.assertEqual(state['plans'], [])
+                self.assertEqual(queries[0]['candidate_pairs'], [('测试大学', '计算机'), ('第四大学', '计算机')])
+
+                script = [submission([1, 2, 4])] if include_decoy else []
+                planner = self.runtime(state, [*script, submission([1, 4])], query=query, policies=lambda *_: [])
+                result = asyncio.run(planner.run('确认：' + reply['text'], [reply['confirmation_id']]))
+                self.assertEqual(result['status'], 'completed')
+                self.assertEqual(planner.calls, 2 if include_decoy else 1)
+                self.assertEqual(len(queries), 1)
+                plan = state['artifacts'][result['artifact_id']]
+                self.assertEqual([row['candidate_id'] for row in plan['rows']], [1, 4])
+                self.assertEqual(plan['source_ids'], ['db1', 'db4'])
+                self.assertEqual({step['role'] for step in planner.execution['metrics'] if step['kind'] == 'model'}, {'planner'})
+                tool, = planner.client.requests[0]['tools']
+                schema = tool['function']['parameters']
+                self.assertIn('rows', schema['required'])
+                self.assertEqual(schema['properties']['rows']['minItems'], 2)
+                self.assertEqual(schema['$defs']['Row']['properties']['candidate_id']['enum'], [1, 4])
+                self.assertEqual(len(state['reviews']), 2 if include_decoy else 1)
+                if include_decoy:
+                    self.assertEqual(state['artifacts'][state['reviews'][0]]['verdict'], 'revise')
+
+    def test_scoped_plan_requires_reconfirmation_when_refreshed_evidence_changes(self):
+        state = new_state()
+        state['profile'] = plan_profile()
+        original = {**candidate(), 'province': '广东'}
+        runtime = self.runtime(state, [('request_confirmation', {'text': '生成草案？', 'candidate_ids': [1]})])
+        runtime.store_candidates([original])
+        confirmation = asyncio.run(runtime.run('只用所选的测试大学生成草案。'))
+        del state['candidates']['1']
+        refreshed = self.runtime(state, query=lambda **_: {'ok': True, 'candidates': [{**original, 'source_id': 'updated'}]})
+        result = asyncio.run(refreshed.run('确认：' + confirmation['text'], [confirmation['confirmation_id']]))
+        self.assertEqual(result['status'], 'insufficient_data')
+        self.assertIn('重新选择并确认', result['text'])
+        self.assertEqual(state['plans'], [])
+        self.assertEqual(refreshed.calls, 0)
 
     def test_memory_quote_hard_constraint_and_staleness(self):
         state = new_state()
@@ -233,6 +456,8 @@ class RuntimeTests(unittest.TestCase):
         plan = state['artifacts'][result['artifact_id']]
         self.assertEqual(plan['rows'], [])
         self.assertEqual(len(plan['excluded']), 1)
+        self.assertEqual(plan['excluded'][0]['reason'], '候选位于广州，画像已明确排除此城市')
+        self.assertEqual(plan['excluded'][0]['source_ids'], ['db1'])
 
 class ApiTests(unittest.TestCase):
     def setUp(self):
@@ -284,6 +509,8 @@ class ApiTests(unittest.TestCase):
         self.assertFalse(self.client.get(url).json()['running'])
 
     def test_legacy_investigation_confirmation_cannot_authorize_plan(self):
+        self.assertEqual(self.client.put('/api/v2/agent/knowledge/profile',
+            json={**plan_profile(), 'constraints': {}}).status_code, 200)
         sid = self.client.post('/api/v2/agent/sessions', json={}).json()['id']
         url = f'/api/v2/agent/sessions/{sid}'
         with self.sessions.begin() as db:
@@ -308,6 +535,8 @@ class ApiTests(unittest.TestCase):
                 db.add(AdmissionRecord(university_id='u1', university_name='测试大学', major_name='计算机',
                     enrollment_type='普通类', province='广东', subject_type='物理类', year=year, min_rank=20000))
             db.commit()
+        self.assertEqual(self.client.put('/api/v2/agent/knowledge/profile',
+            json={**plan_profile(), 'constraints': {}}).status_code, 200)
         sid = self.client.post('/api/v2/agent/sessions', json={}).json()['id']
         url = f'/api/v2/agent/sessions/{sid}'
         original = MultiAgentRuntime

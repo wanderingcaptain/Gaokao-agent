@@ -23,7 +23,7 @@ from services.run_store import encode, load_state, save_state, migrate
 from services.run_worker import RunWorker, LeaseLost, RunCancelled
 from services.auth_service import get_current_user
 from routers import multi_agent
-from test_multi_agent import ScriptClient, SETTINGS
+from test_multi_agent import ScriptClient, SETTINGS, plan_profile
 
 
 class Crash(BaseException):
@@ -150,7 +150,8 @@ class DurableRunTests(unittest.IsolatedAsyncioTestCase):
         ])).run_once()
         with self.sessions() as db:
             account = db.get(UserKnowledge, 1)
-            expected = {**profile, 'basic_info': {**profile['basic_info'], 'selected_subjects': change['selected_subjects']}}
+            expected = {**profile, 'basic_info': {**profile['basic_info'], 'selected_subjects': change['selected_subjects'],
+                'subject_type': '物理类', 'subject_type_inferred': True}}
             self.assertEqual(json.loads(account.profile_json), expected)
             self.assertEqual(account.revision, 2)
             state = load_state(db, db.get(MultiAgentSession, 's1'))
@@ -252,11 +253,17 @@ class DurableRunTests(unittest.IsolatedAsyncioTestCase):
         state['source_versions'] = {'web1': [1]}
         state['artifacts'] = {'old': {'artifact_id': 'old', 'role': 'major_research', 'profile_version': 1, 'findings': '历史'}}
         state['requests'] = {'old-request': {'input': {'text': '旧请求'}, 'result': {'status': 'completed', 'text': '旧结果'}}}
+        basic = {'province': '广东省', 'selected_subjects': ['物理', '化学', '地理'], 'province_rank': 10000}
         with self.sessions() as db:
             db.add(MultiAgentSession(id='s1', user_id=1, state_json=encode(state)))
+            db.add(UserKnowledge(user_id=1, revision=1, profile_json=encode({'basic_info': basic})))
             db.commit()
             migrate(db)
             migrate(db)
+            account = db.get(UserKnowledge, 1)
+            self.assertEqual(account.revision, 2)
+            self.assertEqual(json.loads(account.profile_json)['basic_info'], {
+                **basic, 'province': '广东', 'subject_type': '物理类', 'subject_type_inferred': True})
             session = db.get(MultiAgentSession, 's1')
             projection = json.loads(session.state_json)
             self.assertNotIn('sources', projection)
@@ -337,6 +344,7 @@ asyncio.run(CrashingWorker(SessionLocal, runtime).run_once())
 
     async def assert_quota_outcome(self, *, started):
         state = self.create_run('确认生成志愿表', ['scope'])
+        state['profile'] = plan_profile()
         state['pending']['scope'] = {'kind': 'plan', 'text': '生成计算机类志愿表', 'profile_version': 1}
         with self.sessions.begin() as db:
             save_state(db, db.get(MultiAgentSession, 's1'), state)
@@ -390,6 +398,43 @@ class AsyncApiTests(unittest.TestCase):
         self.patch.stop()
         self.engine.dispose()
         self.folder.cleanup()
+
+    def test_model_selection_is_allowlisted_isolated_and_pinned_on_queue(self):
+        with patch.dict(os.environ, {'AGENT_EMBEDDED_WORKER': 'false', 'LLM_PROVIDER': 'qwen',
+                'QWEN_MODEL': 'configured-qwen', 'LLM_MODEL': 'legacy-override',
+                'LLM_API_KEY': 'qwen-only', 'LLM_BASE_URL': 'https://qwen.example/v1',
+                'DEEPSEEK_MODEL': 'deepseek-v4-configured', 'DEEPSEEK_BASE_URL': 'https://deepseek.example/v1'}, clear=True):
+            catalog = self.client.get('/api/v2/agent/models').json()
+            self.assertEqual(catalog, {'default_provider': 'qwen', 'models': [
+                {'provider': 'qwen', 'name': 'configured-qwen', 'configured': True},
+                {'provider': 'deepseek', 'name': 'deepseek-v4-configured', 'configured': False},
+            ]})
+            sid = self.client.post('/api/v2/agent/sessions', json={}).json()['id']
+            url = f'/api/v2/agent/sessions/{sid}/messages'
+            payload = {'request_id': 'model', 'text': '你好', 'model_provider': 'deepseek'}
+            self.assertEqual(self.client.post(url, json={**payload, 'model_provider': 'ollama'}).status_code, 422)
+            self.assertEqual(self.client.post(url, json={**payload, 'model_name': 'forged'}).status_code, 422)
+            self.assertEqual(self.client.post(url, json=payload).status_code, 422)
+            os.environ['DEEPSEEK_API_KEY'] = 'deepseek-only'
+            response = self.client.post(url, json=payload).json()
+            self.assertEqual(response['model_name'], 'deepseek-v4-configured')
+            os.environ['DEEPSEEK_MODEL'] = 'future-model'
+            self.assertEqual(self.client.post(url, json=payload).json()['id'], response['id'])
+            self.assertEqual(self.client.post(url, json={**payload, 'model_provider': 'qwen'}).status_code, 409)
+            model = ScriptClient(['你好'])
+            def factory(state, **kwargs):
+                settings = kwargs['settings']
+                self.assertEqual((settings.provider, settings.base_url, settings.api_key),
+                                 ('deepseek', 'https://deepseek.example/v1', 'deepseek-only'))
+                return MultiAgentRuntime(state, client=model, **kwargs)
+            asyncio.run(RunWorker(self.sessions, factory).run_once())
+            self.assertEqual(model.requests[0]['model'], 'deepseek-v4-configured')
+            self.assertIn('thinking', model.requests[0]['extra_body'])
+            run_url = f"/api/v2/agent/runs/{response['id']}"
+            self.assertEqual(self.client.get(run_url).json()['status'], 'completed')
+
+            queued = self.client.post(url, json={**payload, 'request_id': 'qwen', 'model_provider': 'qwen'}).json()
+            self.assertEqual(queued['model_name'], 'configured-qwen')
 
     def test_async_submit_replay_sse_ownership_and_metrics(self):
         sid = self.client.post('/api/v2/agent/sessions', json={}).json()['id']
@@ -456,6 +501,26 @@ class AsyncApiTests(unittest.TestCase):
         self.user=NS(id=2)
         self.assertEqual(self.client.get('/api/v2/agent/knowledge').json()['profile'], {})
 
+    def test_guangdong_profile_form_detects_first_subject_and_keeps_explicit_choice(self):
+        base = '/api/v2/agent/knowledge'
+        basic = {'province': '广东省', 'target_year': 2027, 'province_rank': 10000}
+        for subjects, expected in [(['物理', '化学', '地理'], '物理类'),
+                                   (['历史', '政治', '地理'], '历史类')]:
+            with self.subTest(subjects=subjects):
+                payload = {'basic_info': {**basic, 'selected_subjects': subjects}, 'constraints': {}}
+                self.assertEqual(self.client.put(base + '/profile', json=payload).status_code, 200)
+                saved = self.client.get(base).json()['profile']['basic_info']
+                self.assertEqual((saved['province'], saved['subject_type']), ('广东', expected))
+                self.assertTrue(saved['subject_type_inferred'])
+        payload['basic_info']['subject_type'] = '文科'
+        self.assertEqual(self.client.put(base + '/profile', json=payload).status_code, 200)
+        saved = self.client.get(base).json()['profile']['basic_info']
+        self.assertEqual(saved['subject_type'], '文科')
+        self.assertNotIn('subject_type_inferred', saved)
+        for subjects in (['物理', '历史', '地理'], ['物理', '化学'], ['物理', '政治', '思想政治']):
+            payload['basic_info'].update(subject_type=None, selected_subjects=subjects)
+            self.assertEqual(self.client.put(base + '/profile', json=payload).status_code, 422)
+
     def test_conversation_creation_retry_archive_and_ownership(self):
         base = '/api/v2/agent/sessions'
         body = {'request_id': 'create-once'}
@@ -490,6 +555,11 @@ class AsyncApiTests(unittest.TestCase):
             state = load_state(db, row)
             state['pending']['approval'] = {'kind': 'plan', 'profile_version': state['profile_version'], 'text': '生成志愿表？'}
             save_state(db, row, state)
+        self.assertEqual(self.client.get(url).json()['state']['pending'], {})
+        rejected = self.client.post(url + '/messages', json={
+            'request_id': 'incomplete', 'text': '确认', 'confirmed_ids': ['approval']})
+        self.assertEqual(rejected.status_code, 422)
+        self.assertIn('目标填报年份', rejected.json()['detail'])
         profile = {'basic_info': {'province': '广东', 'subject_type': '物理类', 'target_year': 2027}, 'constraints': {}}
         self.assertEqual(self.client.put(base + '/knowledge/profile', json=profile).status_code, 200)
         self.assertEqual(self.client.post(url + '/messages', json={

@@ -12,14 +12,6 @@ const ROLES = {coordinator: '协调', major_research: '专业研究', admissions
 const FIELDS = {interest: '兴趣', career_goal: '职业方向', learning_preference: '学习偏好', excluded_city: '排除城市', annual_budget_max: '年度预算上限'};
 const ELIGIBILITY = {eligible: '条件符合', ineligible: '条件不符', unknown: '待核实', conflicting: '资料冲突'};
 const SUBJECTS = ['物理', '历史', '化学', '生物', '地理', '政治'];
-const TOOLS = {
-  get_profile: '读取考生条件', update_profile: '更新考生画像', query_candidates: '查询历史录取', search_sources: '查找公开来源',
-  delegate_task: '委派研究任务', wait_tasks: '等待所需研究结果',
-  get_candidate_details: '读取候选详情', compare_candidates: '比较候选',
-  analyze_historical_risk: '分析历史位次', submit_report: '保存研究报告',
-  submit_plan: '提交方案审核', validate_plan: '检查方案条件',
-};
-
 let account = null;
 let authEpoch = 0;
 let selection = 0;
@@ -40,7 +32,7 @@ let authMode = 'login';
 let authPending = false;
 let historyRequest = 0;
 let historyQuery = null;
-let currentArtifact = null;
+
 let replyRun = null;
 let replyFrame = 0;
 const devPanel = {selected: null, runId: null, generation: 0, timer: null, rows: new Map()};
@@ -167,6 +159,8 @@ function clearAccount(token, stripSession = false) {
   comparison.clear();
   renderComparison();
   $('workspace').hidden = $('loading').hidden = $('logout').hidden = $('account-name').hidden = true;
+  $('conversation-head').hidden = true;
+  $('model-select').replaceChildren();
   $('auth').hidden = false;
   $('account-name').textContent = '';
   $('session-search').value = $('message').value = '';
@@ -175,10 +169,14 @@ function clearAccount(token, stripSession = false) {
   closePanel('inspector');
   $('session-form').reset();
   $('history-form').reset();
-  for (const id of ['messages', 'sessions', 'artifacts', 'memories', 'artifact-content', 'history-results', 'confirmations', 'progress-steps']) $(id).replaceChildren();
+  for (const id of ['messages', 'sessions', 'memories', 'artifact-content', 'history-results', 'confirmations']) $(id).replaceChildren();
   document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
   setAuthMode('login');
-  if (stripSession) changeUrl(null, true, true);
+  $('plan-page').hidden = $('plans-home').hidden = true;
+  $('plan-library').replaceChildren();
+  $('artifact-title').textContent = '我的志愿表';
+  $('back-to-chat').href = '/';
+  if (stripSession) history.replaceState(null, '', location.pathname);
 }
 
 function setAuthMode(mode) {
@@ -238,7 +236,13 @@ function renderSessions() {
       item.setAttribute('aria-label', title + '，研究中');
     }
     if (session.id === sid) item.setAttribute('aria-current', 'page');
-    $('sessions').append(item);
+    const more = button('⋯', () => openSessionSettings(session), 'quiet session-more');
+    more.setAttribute('aria-label', '对话设置：' + title);
+    more.setAttribute('aria-haspopup', 'dialog');
+    more.setAttribute('aria-controls', 'session-dialog');
+    const row = element('div', null, 'session-row');
+    row.append(item, more);
+    $('sessions').append(row);
   }
 }
 
@@ -250,6 +254,21 @@ async function loadSessions() {
   if (data.active_run) setActive(data.active_run);
   renderSessions();
   renderControls();
+}
+
+async function loadModels(epoch) {
+  const {models, default_provider} = await api('/models');
+  if (epoch !== authEpoch) return;
+  const picker = $('model-select');
+  picker.replaceChildren(...models.map(model => {
+    const option = new Option(model.name + (model.configured ? '' : '（未配置）'), model.provider);
+    option.disabled = !model.configured;
+    return option;
+  }));
+  const saved = localStorage.getItem(key('model', null));
+  const enabled = models.filter(model => model.configured);
+  picker.value = [saved, default_provider].find(provider => enabled.some(model => model.provider === provider)) ||
+    enabled[0]?.provider || default_provider;
 }
 
 function setDraft(text) {
@@ -309,26 +328,34 @@ function renderControls() {
   const session = selectedSession();
   const run = selectedRun();
   const previous = current?.runs[0];
+  const picker = $('model-select');
+  const model = picker.selectedOptions[0];
+  const modelReady = !!model && !model.disabled;
   const hasConfirmations = Object.values(current?.state.pending || {}).some(item => item.profile_version === current.state.profile_version);
   const status = session?.archived ? '已归档' : statusOf(run || (previous?.status === 'waiting' && !hasConfirmations ? null : previous));
   $('conversation-title').textContent = session?.title || '新对话';
+  $('conversation-title').title = $('conversation-title').textContent;
   feedback('task-status', status);
   $('other-run').hidden = !activeRun || !!run;
-  $('session-settings').hidden = !session;
   $('message-form').hidden = !!session?.archived;
   $('archived-composer').hidden = !session?.archived;
-  $('send').disabled = submitting || !!activeRun || !$('message').value.trim() || (!!sid && !current);
+  picker.disabled = submitting || !!activeRun || !modelReady;
+  picker.title = model?.textContent || '';
+  $('send').disabled = !modelReady || submitting || !!activeRun || !$('message').value.trim() || (!!sid && !current);
   $('send').textContent = submitting ? '正在提交…' : '发送 ↑';
   const reference = account && stored(key('history_candidate'));
   const hasReference = reference?.prompt && $('message').value.includes(reference.prompt);
-  $('composer-hint').textContent = activeRun ? '研究结束后可发送，草稿会自动保存。' :
+  $('composer-hint').textContent = run ? '收到，您可以离开当前页面，您的记录会被保存' :
+    activeRun ? '研究结束后可发送，草稿会自动保存。' :
     hasReference ? (reference.plan && $('message').value.trim() === reference.prompt ? '为所选候选拟一份研究草案' : '已关联所选历年录取候选') :
     'Enter 发送 · Shift + Enter 换行';
   $('edit-profile').disabled = !!activeRun;
   $('cancel').disabled = !run || !!run.cancel_requested || cancelling;
   $('cancel').hidden = !run;
   $('cancel').textContent = run?.cancel_requested ? '正在停止…' : '停止';
-  for (const control of $('confirmations').querySelectorAll('button')) control.disabled = !!activeRun || submitting;
+  for (const control of $('confirmations').querySelectorAll('button')) {
+    control.disabled = !!activeRun || submitting || (!modelReady && control.classList.contains('primary'));
+  }
   for (const control of $('memories').querySelectorAll('input,button')) control.disabled = !!activeRun;
 }
 
@@ -358,15 +385,45 @@ function renderConversation(forceScroll = false) {
     }
     log.append(welcome);
   }
+  const reportsByRun = new Map();
+  const artifacts = Object.values(state?.artifacts || {});
+  const plans = artifacts.filter(a => a.rows);
+  const plansByRun = new Map(plans.filter(p => p.contract?.run_id).map(p => [p.contract.run_id, p]));
+  const attachedReviews = new Set(plans.map(a => a.review_id));
+  for (const artifact of artifacts.sort((a, b) => a.created_at - b.created_at)) {
+    if (artifact.rows || attachedReviews.has(artifact.artifact_id)) continue;
+    const runId = artifact.contract?.run_id || 'legacy';
+    if (!reportsByRun.has(runId)) reportsByRun.set(runId, []);
+    reportsByRun.get(runId).push(artifact);
+  }
   const latest = current?.runs[0];
   for (const [index, message] of conversation.entries()) {
     const reveal = index === conversation.length - 1 && message.role === 'assistant'
       && replyRun?.id === latest?.id && terminalReply(latest, message);
-    log.append(messageNode(message.role, message.content, reveal ? replyRun : null));
+    const node = messageNode(message.role, message.content, reveal ? replyRun : null);
+    if (message.role === 'assistant') {
+      for (const report of reportsByRun.get(message.run_id) || []) node.append(reportNode(report, state));
+      reportsByRun.delete(message.run_id);
+    }
+    const plan = state.artifacts?.[message.artifact_id] || plansByRun.get(message.run_id);
+    if (message.role === 'assistant' && plan?.rows) {
+      node.append(planLink(plan));
+    }
+    log.append(node);
   }
   if (run && !current?.input_saved && !current?.runs.some(item => item.id === run.id && TERMINAL.has(item.status))) {
     log.append(messageNode('user', run.input_text));
+    const saved = state?.artifacts?.[state.plans?.at(-1)];
+    if (saved?.contract?.run_id === run.id) {
+      const notice = messageNode('assistant', `已保存第 ${saved.plan_version} 版志愿研究草案，共 ${saved.rows.length} 条候选。`);
+      notice.append(planLink(saved));
+      log.append(notice);
+    }
   }
+  for (const reports of reportsByRun.values()) {
+    for (const report of reports) log.append(reportNode(report, state));
+  }
+  renderRunActivity();
   if (watcher?.id === run?.id && watcher?.reply && !current?.input_saved) {
     renderStreamReply(watcher);
   }
@@ -383,13 +440,8 @@ function renderConversation(forceScroll = false) {
     actions.append(button('查历年录取', openHistory, 'secondary'));
     log.append(actions);
   }
-  $('execution').hidden = !(run || latest);
-  if (!run && latest) {
-    $('progress-text').textContent = statusOf(latest);
-    loadMetrics(latest.id, selection).catch(() => {});
-  } else if (run) renderProgress(watcher);
   renderConfirmations(state);
-  renderArtifacts(state);
+  $('plans-home').href = sid ? '/plans?from=' + encodeURIComponent(sid) : '/plans';
   renderProfileSummary();
   renderControls();
   syncDevPanel();
@@ -414,12 +466,10 @@ function renderStreamReply(stream) {
     row.id = 'stream-reply';
     row.setAttribute('aria-live', 'off');
     row.append(element('div', '志愿研究助手', 'message-label'));
-    const body = element('div', '', 'message-text');
-    body.style.whiteSpace = 'pre-wrap';
-    row.append(body);
+    row.append(element('div', null, 'message-text'));
     log.append(row);
   }
-  row.lastElementChild.textContent = stream.reply;
+  renderAnswer(row.lastElementChild, stream.reply, true);
   if (atBottom) log.scrollTop = log.scrollHeight;
 }
 
@@ -432,7 +482,7 @@ function messageNode(role, text, reveal = null) {
   if (role === 'user') content.textContent = text;
   else if (reveal && !reveal.done && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
     revealAnswer(content, text, reveal);
-  } else appendAnswer(content, text || '');
+  } else renderAnswer(content, text || '');
   row.append(content);
   return row;
 }
@@ -449,14 +499,15 @@ function revealAnswer(content, text, reveal) {
     const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
     const count = Math.max(1, Math.floor((now - reveal.started) / interval));
     if (count < characters.length) {
-      content.textContent = characters.slice(0, count).join('');
+      const partial = characters.slice(0, count).join('');
+      if (partial.includes('|') && partial.includes('\n')) renderAnswer(content, partial, true);
+      else content.textContent = partial;
       replyFrame = requestAnimationFrame(tick);
     } else {
       reveal.done = true;
       content.style.whiteSpace = '';
       content.removeAttribute('aria-live');
-      content.replaceChildren();
-      appendAnswer(content, text);
+      renderAnswer(content, text);
     }
     if (atBottom) log.scrollTop = log.scrollHeight;
   }
@@ -470,25 +521,87 @@ function safeLink(url) {
   } catch { return null; }
 }
 
-function appendAnswer(container, text) {
-  for (const line of text.split('\n')) {
+function appendInline(node, text) {
+  for (const part of text.split(/(\*\*[^*]+\*\*|`[^`\n]+`|\[[^\]]+\]\(https:\/\/[^\s)]+\))/g)) {
+    const link = /^\[([^\]]+)\]\((.+)\)$/.exec(part);
+    const href = link && safeLink(link[2]);
+    if (href) {
+      const anchor = element('a', link[1]);
+      anchor.href = href;
+      anchor.target = '_blank';
+      anchor.rel = 'noopener noreferrer';
+      node.append(anchor);
+    } else if (part.startsWith('**') && part.endsWith('**')) node.append(element('strong', part.slice(2, -2)));
+    else if (/^`[^`\n]+`$/.test(part)) node.append(element('code', part.slice(1, -1)));
+    else node.append(document.createTextNode(part));
+  }
+}
+
+function splitTableRow(line) {
+  if (!line?.includes('|')) return null;
+  const cells = [];
+  let cell = '';
+  for (let index = 0; index < line.length; index++) {
+    const char = line[index];
+    if (char === '\\' && ['\\', '|'].includes(line[index + 1])) cell += line[++index];
+    else if (char === '|') {
+      cells.push(cell.trim());
+      cell = '';
+    } else cell += char;
+  }
+  if (!cells.length) return null;
+  cells.push(cell.trim());
+  if (!cells[0]) cells.shift();
+  if (!cells.at(-1)) cells.pop();
+  return cells.length ? cells : null;
+}
+
+function answerFragment(text, streaming = false) {
+  const fragment = document.createDocumentFragment();
+  const lines = text.split(/\r?\n/);
+  let fence = '';
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (fence || marker) {
+      fragment.append(element('div', line, 'answer-line'));
+      if (!fence) fence = marker;
+      else if (marker?.startsWith(fence) && line.trim() === marker) fence = '';
+      continue;
+    }
+
+    const headings = splitTableRow(line);
+    const rule = headings && (!streaming || index + 2 < lines.length) && splitTableRow(lines[index + 1]);
+    if (rule && rule.length === headings.length && rule.every(cell => /^:?-+:?$/.test(cell))) {
+      const alignments = rule.map(cell => cell.endsWith(':') ? (cell.startsWith(':') ? 'center' : 'right') : 'left');
+      const rows = [];
+      index++; // Skip the table delimiter row.
+      while (index + 1 < lines.length) {
+        const cells = splitTableRow(lines[index + 1]);
+        if (!cells || cells.length > headings.length) break;
+        rows.push(headings.map((_, column) => cells[column] ?? ''));
+        index++;
+      }
+      const table = makeTable(headings, rows, null, (cell, value, column) => {
+        cell.style.textAlign = alignments[column];
+        appendInline(cell, value);
+      });
+      table.setAttribute('tabindex', '0');
+      table.setAttribute('role', 'region');
+      table.setAttribute('aria-label', '回复表格，可横向滚动');
+      fragment.append(table);
+      continue;
+    }
     const heading = /^(#{1,4}) (.+)$/.exec(line);
     const row = element(heading ? 'h3' : 'div', null, heading ? '' : 'answer-line');
-    const formatted = (heading ? heading[2] : line).replace(/^\s*[-*] /, '• ');
-    for (const part of formatted.split(/(\*\*[^*]+\*\*|\[[^\]]+\]\(https:\/\/[^\s)]+\))/g)) {
-      const link = /^\[([^\]]+)\]\((.+)\)$/.exec(part);
-      const href = link && safeLink(link[2]);
-      if (href) {
-        const anchor = element('a', link[1]);
-        anchor.href = href;
-        anchor.target = '_blank';
-        anchor.rel = 'noopener noreferrer';
-        row.append(anchor);
-      } else if (part.startsWith('**') && part.endsWith('**')) row.append(element('strong', part.slice(2, -2)));
-      else row.append(document.createTextNode(part));
-    }
-    container.append(row);
+    appendInline(row, (heading ? heading[2] : line).replace(/^\s*[-*] /, '• '));
+    fragment.append(row);
   }
+  return fragment;
+}
+
+function renderAnswer(container, text, streaming = false) {
+  container.replaceChildren(answerFragment(text, streaming));
 }
 
 function renderConfirmations(state) {
@@ -499,11 +612,13 @@ function renderConfirmations(state) {
   for (const [id, item] of entries) {
     const description = item.kind === 'hard' ? `记录${FIELDS[item.field] || item.field}：${item.value}` : item.text;
     const card = element('div', null, 'confirmation');
+    const body = element('p', description);
+    body.tabIndex = 0;
     const actions = element('div', null, 'actions');
     const retry = item.retry_after_provider_error;
     actions.append(button(retry ? '按原范围重试' : '确认并继续', () => send('确认：' + description, [id]).catch(handleError), 'primary'),
       button('略过', () => dismissConfirmation(id).catch(handleError)));
-    card.append(element('strong', retry ? '志愿表尚未生成，可重试原范围' : '待你确认'), element('p', description), actions);
+    card.append(element('strong', retry ? '志愿表尚未生成，可重试原范围' : '待你确认'), body, actions);
     container.append(card);
   }
 }
@@ -525,7 +640,8 @@ function acknowledge(pending, submissionKey, draftKey, historyKey) {
 
 async function send(raw, confirmedIds = []) {
   const text = raw.trim();
-  if (!text || submitting || activeRun || selectedSession()?.archived || (sid && !current)) return;
+  const model = $('model-select').selectedOptions[0];
+  if (!text || !model || model.disabled || submitting || activeRun || selectedSession()?.archived || (sid && !current)) return;
   const epoch = authEpoch;
   submitting = true;
   notify();
@@ -569,9 +685,11 @@ async function send(raw, confirmedIds = []) {
       if (history.plan && text === history.prompt) content.history_plan = true;
     }
     const saved = stored(submissionKey);
-    const pending = JSON.stringify(saved?.content) === JSON.stringify(content) ? saved : {request_id: requestId(), content};
+    const {model_provider: savedModel, ...savedContent} = saved?.content || {};
+    const sameRequest = JSON.stringify(savedContent) === JSON.stringify(content) && (!savedModel || savedModel === model.value);
+    const pending = sameRequest ? saved : {request_id: requestId(), content: {...content, model_provider: model.value}};
     localStorage.setItem(submissionKey, JSON.stringify(pending));
-    const run = await api(sessionPath(target) + '/messages', {method: 'POST', body: {...content, request_id: pending.request_id}});
+    const run = await api(sessionPath(target) + '/messages', {method: 'POST', body: {...pending.content, request_id: pending.request_id}});
     acknowledge(pending, submissionKey, draftKey, historyKey);
     if (target === sid && replyRun?.id !== run.id) replyRun = {id: run.id};
     if (!TERMINAL.has(run.status)) setActive(run);
@@ -596,6 +714,7 @@ function setActive(run) {
     activeRun = null;
     watcher?.controller.abort();
     watcher = null;
+    renderRunActivity();
     renderControls();
     return;
   }
@@ -606,35 +725,35 @@ function setActive(run) {
   }
   if (watcher?.id !== run.id) {
     watcher?.controller.abort();
-    watcher = {id: run.id, controller: new AbortController(), steps: new Map(), cursor: 0, connected: true, epoch: authEpoch, reply: ''};
+    watcher = {id: run.id, controller: new AbortController(), cursor: 0, connected: true, epoch: authEpoch, reply: ''};
     watch(watcher).catch(handleError);
   }
   if (changed) renderConversation();
+  else renderRunActivity();
   renderControls();
 }
 
-function stepLabel(step) {
-  const action = step.kind === 'model' ? '整理分析' : TOOLS[step.name] || '处理研究资料';
-  return `${ROLES[step.role] || '研究'} · ${action} · ${step.ok ? '完成' : '需处理'}`;
-}
-
-function renderProgress(stream) {
+function renderRunActivity() {
   const run = selectedRun();
-  if (!run) return;
-  const step = stream ? [...stream.steps.values()].at(-1) : null;
-  const text = run.cancel_requested ? '正在停止研究…' :
-    stream?.connected === false ? '进度连接中断，正在重连…' :
-    run.status === 'queued' ? '已提交，等待执行…' :
-    step ? stepLabel(step) : '收到，您可以离开当前页面，您的记录会被保存';
-  $('progress-text').textContent = text;
-  $('progress-steps').replaceChildren(...[...(stream?.steps.values() || [])].map(item => element('li', stepLabel(item))));
-}
-
-async function loadMetrics(id, version) {
-  const metrics = await api('/runs/' + encodeURIComponent(id) + '/metrics');
-  if (version !== selection || selectedRun() || current?.runs[0]?.id !== id) return;
-  const steps = metrics.steps.map(step => element('li', stepLabel(step)));
-  $('progress-steps').replaceChildren(...(steps.length ? steps : [element('li', '这一轮没有留下工具调用记录。')]));
+  const stream = watcher?.id === run?.id ? watcher : null;
+  let line = $('run-activity');
+  const label = !run ? '' : run.cancel_requested ? '正在停止…' :
+    stream?.connected === false ? '正在重新连接…' :
+    stream?.reply ? '' : run.status === 'queued' ? '已提交，等待执行…' : '思考中…';
+  if (!label) {
+    line?.remove();
+    return;
+  }
+  const log = $('messages');
+  const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+  if (!line) {
+    line = element('div', null, 'message run-activity');
+    line.id = 'run-activity';
+    line.setAttribute('role', 'status');
+    log.insertBefore(line, $('stream-reply'));
+  }
+  if (line.textContent !== label) line.textContent = label;
+  if (nearBottom) log.scrollTop = log.scrollHeight;
 }
 
 function resetDevTrace() {
@@ -784,7 +903,7 @@ async function readEvents(stream) {
   }
   if (!response.ok || !response.body) throw new Error('进度连接中断');
   stream.connected = true;
-  renderProgress(stream);
+  renderRunActivity();
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
@@ -805,14 +924,15 @@ async function readEvents(stream) {
           stream.reply = '';
           renderStreamReply(stream);
         }
+        if (event.kind === 'progress' && ['submit_plan', 'submit_report'].includes(event.data.name) && event.data.ok
+            && selectedRun()?.id === stream.id) await refreshSession();
         if (event.kind === 'reply_delta') {
           stream.reply += event.data.text;
           if (selectedRun()?.id === stream.id && replyRun?.id === stream.id) replyRun.done = true;
           renderStreamReply(stream);
         }
         if (event.kind === 'cancelling') activeRun = {...activeRun, cancel_requested: true};
-        if (event.kind === 'progress') stream.steps.set(event.data.step_id || event.id, event.data);
-        renderProgress(stream);
+        renderRunActivity();
         renderControls();
       }
     }
@@ -832,7 +952,7 @@ async function watch(stream) {
     } catch {
       if (watcher !== stream) return;
       stream.connected = false;
-      renderProgress(stream);
+      renderRunActivity();
     }
     if (watcher !== stream) return;
     if (!done) {
@@ -844,7 +964,7 @@ async function watch(stream) {
       } catch (error) {
         if (watcher !== stream) return;
         stream.connected = false;
-        renderProgress(stream);
+        renderRunActivity();
       }
     }
     if (done) {
@@ -880,47 +1000,25 @@ async function cancelRun() {
   }
 }
 
-function artifactTitle(artifact) {
-  if (artifact.rows) return `志愿方案 · 第 ${artifact.plan_version || 1} 版`;
-  if (artifact.role === 'reviewer') return '方案审核';
-  return (ROLES[artifact.role] || '研究') + '报告';
-}
-
-function artifactSummary(artifact) {
-  if (artifact.role === 'reviewer') {
-    return {pass: '审核通过，查看仍待核实的事项', revise: '需要修正', insufficient_data: '资料不足'}[artifact.verdict] || '查看审核结果';
-  }
-  return artifact.findings || artifact.strategy || '';
-}
-
-function renderArtifacts(state) {
-  const artifacts = Object.values(state?.artifacts || {}).sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
-  $('artifact-count').textContent = `${artifacts.length} 份`;
-  $('artifacts').replaceChildren();
-  if (!artifacts.length) $('artifacts').append(element('p', '研究报告、审核和方案会出现在这里。', 'empty'));
-  for (const artifact of artifacts) {
-    const card = button('', () => showArtifact(artifact, state), 'artifact-card');
-    card.append(element('strong', artifactTitle(artifact)), element('span', artifactSummary(artifact).slice(0, 88)));
-    if (usesUnverifiedSources(artifact, state)) card.append(element('span', '含待核实网页摘要', 'artifact-tag'));
-    if (artifact.profile_version !== state.profile_version) card.append(element('span', '历史条件版本', 'artifact-tag'));
-    $('artifacts').append(card);
-  }
-}
-
-function makeTable(headings, rows, caption) {
+function makeTable(headings, rows, caption, renderCell) {
   const wrap = element('div', null, 'table-scroll');
   const table = element('table');
   if (caption) table.append(element('caption', caption, 'sr-only'));
   const header = table.createTHead().insertRow();
-  for (const value of headings) {
-    const cell = element('th', value);
+  for (const [column, value] of headings.entries()) {
+    const cell = element('th', renderCell ? null : value);
     cell.scope = 'col';
+    if (renderCell) renderCell(cell, value, column);
     header.append(cell);
   }
   const body = table.createTBody();
   for (const row of rows) {
     const line = body.insertRow();
-    for (const value of row) line.insertCell().textContent = value ?? '未提供';
+    for (const [column, value] of row.entries()) {
+      const cell = line.insertCell();
+      if (renderCell) renderCell(cell, value, column);
+      else cell.textContent = value ?? '未提供';
+    }
   }
   wrap.append(table);
   return wrap;
@@ -929,96 +1027,6 @@ function makeTable(headings, rows, caption) {
 function historyTable(rows) {
   return makeTable(['年份', '最低位次', '最低分', '录取人数'],
     rows.map(row => [row.year, row.min_rank, row.min_score, row.enrollment_count]), '历史录取记录');
-}
-
-function usesUnverifiedSources(artifact, state) {
-  return (artifact.source_ids || []).some(id => state.sources[id]?.verification === 'unverified');
-}
-
-function showArtifact(artifact, state) {
-  const title = artifactTitle(artifact);
-  currentArtifact = {artifact, title};
-  $('artifact-title').textContent = title;
-  const content = $('artifact-content');
-  content.replaceChildren();
-  content.append(element('p', [
-    artifact.target_year && `${artifact.target_year} 年`,
-    `考生条件第 ${artifact.profile_version} 版`,
-    artifact.profile_version !== state.profile_version && '历史版本',
-  ].filter(Boolean).join(' · '), 'subtle'));
-  if (usesUnverifiedSources(artifact, state)) {
-    content.append(element('p', '本成果引用待核实的网页摘要。适用年度、专业组、计划、选科和费用以正式原文为准。', 'subtle'));
-  }
-  appendAnswer(content, artifactSummary(artifact));
-  const policySources = new Map();
-  if (artifact.rows) {
-    content.append(element('p', '研究草案。请核实目标年度的正式招生计划、专业组及报考资格。', 'subtle'));
-    for (const [label, rows] of [['有序候选', artifact.rows], ['条件不符', artifact.excluded || []]]) {
-      if (!rows.length) continue;
-      content.append(element('h3', `${label}（${rows.length}）`));
-      content.append(makeTable(['院校和专业', '招生类型', '城市与资格', '推荐理由', '取舍与待核实'],
-        rows.map(row => [
-          [row.university_name, row.major_name].filter(Boolean).join('\n'),
-          row.enrollment_type,
-          [row.city, ELIGIBILITY[row.eligibility] || row.eligibility,
-            row.qualification?.group_code && '专业组 ' + row.qualification.group_code].filter(Boolean).join('\n'),
-          row.reason,
-          [row.tradeoffs, ...(row.differences || []), ...(row.unverified || [])].filter(Boolean).join('；'),
-        ]), label));
-      for (const row of rows) {
-        for (const policy of row.qualification?.sources || []) policySources.set(policy.policy_id, policy);
-      }
-    }
-  }
-  for (const issue of artifact.issues || []) {
-    content.append(element('p', `${issue.severity === 'blocking' ? '需修正' : '待核实'}：${issue.description}\n建议：${issue.requested_action}`, 'pre-line'));
-  }
-  if (artifact.missing?.length) content.append(element('p', '尚需核实：' + artifact.missing.join('；')));
-  const sources = (artifact.source_ids || []).map(id => state.sources[id]).filter(Boolean);
-  if (sources.length) content.append(element('h3', `资料来源（${sources.length}）`));
-  for (const source of sources) {
-    const card = element('section', null, 'source-card');
-    card.append(element('h4', source.title || [source.university_name, source.major_name, '历史录取'].filter(Boolean).join(' · ')));
-    if (source.source_id) card.append(element('p', source.source_id, 'subtle source-id'));
-    const href = source.url && safeLink(source.url);
-    if (href) {
-      const anchor = element('a', href);
-      anchor.href = href;
-      anchor.target = '_blank';
-      anchor.rel = 'noopener noreferrer';
-      card.append(anchor, element('p', source.authority === 'official_domain' ? '官方域名搜索摘要，原文待核实' : '补充来源摘要，待核实', 'subtle'));
-    }
-    if (source.text) card.append(element('p', source.text, 'pre-line'));
-    if (source.admission_history?.length) card.append(historyTable(source.admission_history));
-    content.append(card);
-  }
-  if (policySources.size) {
-    content.append(element('h3', '目标年度招生规则'));
-    for (const policy of policySources.values()) {
-      const href = safeLink(policy.url);
-      const line = element('p');
-      const title = policy.title || policy.policy_id;
-      if (href) {
-        const link = element('a', title);
-        link.href = href;
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-        line.append(link, document.createTextNode(' · ' + href));
-      } else line.textContent = title;
-      content.append(line);
-    }
-  }
-  if (!selectedSession()?.archived) {
-    content.append(button('围绕这份成果继续', () => {
-      const prompt = artifact.profile_version === state.profile_version
-        ? `请基于「${title}」（${artifact.artifact_id}）继续分析，先列出需要核实的问题。`
-        : `请参考历史成果「${title}」（${artifact.artifact_id}），按我现在的条件重新核实。`;
-      if (!appendDraft(prompt)) return;
-      $('artifact-dialog').close();
-      $('message').focus();
-    }, 'secondary'));
-  }
-  $('artifact-dialog').showModal();
 }
 
 function appendDraft(prompt) {
@@ -1039,24 +1047,6 @@ function appendDraft(prompt) {
   }
   setDraft(draft);
   return true;
-}
-
-function exportArtifact() {
-  if (!currentArtifact) return;
-  const {title} = currentArtifact;
-  const content = $('artifact-content').cloneNode(true);
-  for (const control of content.querySelectorAll('button, .draft-error')) control.remove();
-  for (const table of content.querySelectorAll('table')) {
-    const rows = [...table.rows].map(row => [...row.cells].map(cell => cell.textContent.replace(/[\r\n]+/g, ' / ')).join('\t'));
-    table.replaceWith(element('p', rows.join('\n'), 'pre-line'));
-  }
-  const text = [title, ...[...content.children].map(item => item.innerText || item.textContent)].join('\n\n');
-  const link = element('a');
-  const url = URL.createObjectURL(new Blob([text], {type: 'text/plain;charset=utf-8'}));
-  link.href = url;
-  link.download = title.replace(/[^\p{L}\p{N}]+/gu, '-') + '.txt';
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 async function copy(value) {
@@ -1129,6 +1119,7 @@ function openProfile() {
   const {basic_info: basic = {}, constraints = {}} = knowledge.profile;
   const fields = $('profile-form').elements;
   for (const name of ['province', 'subject_type', 'province_rank', 'gaokao_score']) fields[name].value = basic[name] ?? '';
+  if (basic.subject_type_inferred) fields.subject_type.value = '';
   fields.target_year.value = basic.target_year ?? defaultYear();
   fields.annual_budget_max.value = constraints.annual_budget_max ?? '';
   fields.preferred_cities.value = (constraints.preferred_cities || []).join('、');
@@ -1154,7 +1145,7 @@ async function saveProfile(event) {
   submit.disabled = true;
   try {
     await api('/knowledge/profile', {method: 'PUT', body: {
-      basic_info: {province: fields.province.value, subject_type: fields.subject_type.value,
+      basic_info: {province: fields.province.value, subject_type: fields.subject_type.value || null,
         target_year: number(fields.target_year), province_rank: number(fields.province_rank),
         gaokao_score: number(fields.gaokao_score), selected_subjects: subjects},
       constraints: {annual_budget_max: number(fields.annual_budget_max),
@@ -1222,34 +1213,38 @@ function renderMemories() {
   renderControls();
 }
 
-function openSessionSettings() {
-  const session = selectedSession();
-  if (!session) return;
+function openSessionSettings(session) {
+  const dialog = $('session-dialog');
+  dialog.dataset.sessionId = session.id;
   $('session-title').value = session.title || '新对话';
   $('archive-session').textContent = session.archived ? '恢复对话' : '归档';
-  $('archive-session').disabled = !!selectedRun();
+  for (const control of $('session-form').querySelectorAll('button')) control.disabled = false;
+  $('archive-session').disabled = session.running || activeRun?.session_id === session.id;
   feedback('session-error');
-  $('session-dialog').showModal();
+  dialog.showModal();
 }
 
-async function editSession(body) {
-  const id = sid;
+async function editSession(id, body) {
+  if (!id) return;
   const epoch = authEpoch;
-  const form = $('session-form');
-  const controls = [...form.querySelectorAll('button')];
+  const dialog = $('session-dialog');
+  const matchesDialog = () => dialog.open && dialog.dataset.sessionId === id;
+  const fromDialog = matchesDialog();
+  const controls = (fromDialog ? [...$('session-form').querySelectorAll('button')] : [$('restore-session')])
+    .filter(control => !control.disabled);
   controls.forEach(control => control.disabled = true);
   try {
     await api(sessionPath(id), {method: 'PATCH', body});
-    $('session-dialog').close();
+    if (matchesDialog()) dialog.close();
     if (typeof body.archived === 'boolean' && sid === id) showingArchive = body.archived;
     await loadSessions();
     renderConversation();
     notify(body.archived === true ? '对话已归档。' : body.archived === false ? '对话已恢复。' : '标题已保存。');
   } catch (error) {
-    if (epoch === authEpoch && $('session-dialog').open) feedback('session-error', error.message);
+    if (epoch === authEpoch && matchesDialog()) feedback('session-error', error.message);
     else handleError(error);
   } finally {
-    controls.forEach(control => control.disabled = false);
+    if (!fromDialog || matchesDialog()) controls.forEach(control => control.disabled = false);
   }
 }
 
@@ -1369,17 +1364,25 @@ async function start() {
   }
   const epoch = ++authEpoch;
   $('loading').hidden = false;
-  $('workspace').hidden = $('auth').hidden = true;
+  $('workspace').hidden = $('conversation-head').hidden = $('auth').hidden = true;
   $('retry-start').hidden = true;
   $('loading-text').textContent = '正在连接服务…';
   try {
     const me = await request('/api/v1/auth/me');
     account = me.data.user;
+    if (location.pathname === '/plans') {
+      await openPlanLibrary();
+      if (epoch !== authEpoch) return;
+      $('loading').hidden = true;
+      $('plan-page').hidden = $('logout').hidden = $('account-name').hidden = false;
+      $('account-name').textContent = account.username;
+      return;
+    }
     loadDevCapability(epoch);
     finishedRuns.clear();
     $('account-name').textContent = account.username;
     const query = new URL(location.href).searchParams;
-    await Promise.all([loadSessions(), loadKnowledge(), loadCoverage()]);
+    await Promise.all([loadSessions(), loadKnowledge(), loadCoverage(), loadModels(epoch)]);
     let requested = query.get('session');
     const profile = query.get('profile');
     if (profile && !requested) {
@@ -1406,7 +1409,7 @@ async function start() {
       saved === '' ? null : activeRun?.session_id || sessions.find(item => !item.archived)?.id || null;
     await selectSession(preferred, {replace: true});
     $('loading').hidden = true;
-    $('workspace').hidden = $('logout').hidden = $('account-name').hidden = false;
+    $('workspace').hidden = $('conversation-head').hidden = $('plans-home').hidden = $('logout').hidden = $('account-name').hidden = false;
   } catch (error) {
     if (epoch !== authEpoch) {
       if (error.message === '登录已失效，请重新登录。') notify(error.message);
@@ -1451,15 +1454,28 @@ $('new-session').addEventListener('click', () => {
 });
 $('show-archive').addEventListener('click', () => { showingArchive = !showingArchive; renderSessions(); });
 $('session-search').addEventListener('input', renderSessions);
-$('session-settings').addEventListener('click', openSessionSettings);
-$('session-form').addEventListener('submit', event => { event.preventDefault(); editSession({title: $('session-title').value}); });
-$('copy-link').addEventListener('click', () => copy(location.href).catch(error => feedback('session-error', error.message)));
-$('archive-session').addEventListener('click', () => editSession({archived: !selectedSession()?.archived}));
-$('restore-session').addEventListener('click', () => editSession({archived: false}));
+$('session-form').addEventListener('submit', event => {
+  event.preventDefault();
+  editSession($('session-dialog').dataset.sessionId, {title: $('session-title').value});
+});
+$('copy-link').addEventListener('click', () => {
+  const url = new URL(location.href);
+  url.searchParams.set('session', $('session-dialog').dataset.sessionId);
+  copy(url.href).catch(error => feedback('session-error', error.message));
+});
+$('archive-session').addEventListener('click', () => {
+  const session = sessions.find(item => item.id === $('session-dialog').dataset.sessionId);
+  if (session) editSession(session.id, {archived: !session.archived});
+});
+$('restore-session').addEventListener('click', () => editSession(sid, {archived: false}));
 $('toggle-sessions').addEventListener('click', () => togglePanel('sidebar', 'toggle-sessions'));
 $('toggle-details').addEventListener('click', () => togglePanel('inspector', 'toggle-details'));
 $('go-to-run').addEventListener('click', () => selectSession(activeRun?.session_id || null).catch(handleError));
 $('message').addEventListener('input', () => setDraft($('message').value));
+$('model-select').addEventListener('change', event => {
+  localStorage.setItem(key('model', null), event.target.value);
+  renderControls();
+});
 $('message').addEventListener('keydown', event => {
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
   if (matchMedia('(pointer: coarse)').matches && !event.ctrlKey && !event.metaKey) return;
@@ -1489,7 +1505,7 @@ $('history-prev').addEventListener('click', () => searchHistory(historyQuery.par
 $('history-next').addEventListener('click', () => searchHistory(historyQuery.params, historyQuery.next));
 $('clear-comparison').addEventListener('click', () => { comparison.clear(); renderComparison(); });
 window.addEventListener('popstate', () => {
-  if (!account) return;
+  if (!account || location.pathname === '/plans') return;
   const id = new URL(location.href).searchParams.get('session');
   selectSession(sessions.some(session => session.id === id) ? id : null, {writeUrl: false}).catch(handleError);
 });

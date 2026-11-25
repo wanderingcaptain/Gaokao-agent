@@ -4,6 +4,53 @@ from statistics import median, pstdev
 from tools.risk import _rank_trend, city_name
 
 UNVERIFIED = ['目标年度报考资格与具体选科', '学费与预算', '专业组与正式填报规则']
+PLAN_PROFILE_FIELDS = {'province': '招生省份', 'subject_type': '科类',
+                       'province_rank': '省位次', 'target_year': '目标填报年份'}
+
+
+def infer_guangdong_subject_type(basic):
+    year = basic.get('target_year')
+    if basic.get('province') != '广东' or (year is not None and (type(year) is not int or year < 2021)):
+        return None
+    subjects = basic.get('selected_subjects')
+    if not isinstance(subjects, list) or len(subjects) != 3:
+        return None
+    first_subjects = [subject for subject in subjects if subject in ('物理', '历史')]
+    others = {'政治' if subject == '思想政治' else subject for subject in subjects
+              if subject in ('政治', '思想政治', '地理', '化学', '生物')}
+    if len(first_subjects) == 1 and len(others) == 2:
+        return first_subjects[0] + '类'
+    return None
+
+
+def normalize_gaokao_profile(profile, *, explicit_subject_type=False):
+    basic = profile.get('basic_info')
+    if not basic:
+        return profile
+    updated = dict(basic)
+    if updated.get('province') == '广东省':
+        updated['province'] = '广东'
+    if explicit_subject_type:
+        updated.pop('subject_type_inferred', None)
+    if not updated.get('subject_type') or updated.get('subject_type_inferred'):
+        inferred = infer_guangdong_subject_type(updated)
+        if inferred:
+            updated.update(subject_type=inferred, subject_type_inferred=True)
+        elif updated.pop('subject_type_inferred', False):
+            updated.pop('subject_type', None)
+    return profile if updated == basic else {**profile, 'basic_info': updated}
+
+
+def missing_plan_fields(state):
+    basic = state.get('profile', {}).get('basic_info', {})
+    return [field for field in PLAN_PROFILE_FIELDS if not basic.get(field)]
+
+
+def require_plan_profile(state):
+    missing = missing_plan_fields(state)
+    if missing:
+        labels = '、'.join(PLAN_PROFILE_FIELDS[field] for field in missing)
+        raise ValueError(f'请先补充考生画像中的{labels}，再确认生成志愿表。')
 
 
 def effective_profile(state):
@@ -25,8 +72,9 @@ def constraint_differences(candidate, profile):
     differences = []
     constraints = profile.get('constraints', {})
     basic = profile.get('basic_info', {})
-    if city_name(candidate.get('city')) in {city_name(city) for city in constraints.get('excluded_cities', [])}:
-        differences.append('画像已排除该城市')
+    city = city_name(candidate.get('city'))
+    if city and city in {city_name(excluded) for excluded in constraints.get('excluded_cities', [])}:
+        differences.append(f'候选位于{city}，画像已明确排除此城市')
     if basic.get('province') and basic['province'] != candidate.get('province', '广东'):
         differences.append('历史招生省份与考生不一致')
     if basic.get('subject_type') and basic['subject_type'] != candidate.get('subject_type'):

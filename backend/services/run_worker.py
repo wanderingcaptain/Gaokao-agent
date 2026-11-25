@@ -3,12 +3,14 @@ import asyncio
 import json
 import os
 import time
+from dataclasses import replace
 from uuid import uuid4
 from sqlalchemy import select, update, or_
 from database.models import AgentRun, MultiAgentSession, RunStep, SessionLocal, SubtaskRecord
 from services.run_store import encode, event, load_state, save_state, record_outcome, TERMINAL
 from services import debug_trace
 from agents.runtime import MultiAgentRuntime, TransientFailure
+from providers.client import ModelSettings
 
 
 class LeaseLost(BaseException):
@@ -144,8 +146,12 @@ class RunWorker:
             self.finish(run_id, {'status': 'cancelled' if cancelled else 'failed',
                 'text': '任务已取消。' if cancelled else '恢复或重试次数已用尽，已保存结果仍可查看。'})
             return
+        options = {}
+        if provider := payload.get('model_provider'):
+            settings = ModelSettings.from_env(provider)
+            options['settings'] = replace(settings, model=payload['model_name'])
         runtime = self.runtime_factory(state, execution=execution,
-            persist=lambda current, cursor: self.persist(run_id, current, cursor))
+            persist=lambda current, cursor: self.persist(run_id, current, cursor), **options)
         runtime.reply_event = lambda kind, data: self.publish_reply(run_id, kind, data)
         if debug_trace.enabled():
             runtime.debug_trace = debug_trace.recorder(self.sessions, run_id, attempts, self.owner, runtime.settings.api_key)

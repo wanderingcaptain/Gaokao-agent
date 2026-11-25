@@ -1,0 +1,434 @@
+{
+  "mode": "live",
+  "passed": 2,
+  "total": 2,
+  "results": [
+    {
+      "case_id": "E18",
+      "mode": "live",
+      "passed": true,
+      "checks": {
+        "parallel_overlap": true,
+        "separate_sourced_reports": true,
+        "both_findings_visible": true,
+        "no_plan": true,
+        "expected_status": true
+      },
+      "status": "completed",
+      "provider_error": null,
+      "input_text": "同时帮我研究粤城样本大学的计算机科学与技术的课程和历史录取，两部分都要有来源。暂时只做调查。",
+      "role_timeline": [
+        {
+          "role": "major_research",
+          "tool_or_model": "search_sources",
+          "status": "completed",
+          "start_seconds": 6.848,
+          "end_seconds": 6.952
+        },
+        {
+          "role": "admissions",
+          "tool_or_model": "query_candidates",
+          "status": "completed",
+          "start_seconds": 6.851,
+          "end_seconds": 6.853
+        },
+        {
+          "role": "admissions",
+          "tool_or_model": "submit_report",
+          "status": "completed",
+          "start_seconds": 6.855,
+          "end_seconds": 6.857
+        },
+        {
+          "role": "major_research",
+          "tool_or_model": "submit_report",
+          "status": "completed",
+          "start_seconds": 6.956,
+          "end_seconds": 6.958
+        }
+      ],
+      "subtasks": [
+        {
+          "agent": "admissions",
+          "status": "completed",
+          "output_artifact_ids": [
+            "artifact_f01d076a82b345148a9a02ca51c99145"
+          ],
+          "error": null
+        },
+        {
+          "agent": "major_research",
+          "status": "completed",
+          "output_artifact_ids": [
+            "artifact_2f5d83027ff8434ab62c59a43214e54b"
+          ],
+          "error": null
+        }
+      ],
+      "model": "kimi-k3.1-pro",
+      "duration_seconds": 7.03,
+      "model_calls": 1,
+      "tool_calls": 5,
+      "tokens": 5295,
+      "reply": "历史录取\n| 院校 | 专业 | 科类 | 招生类型 | 历年最低位次与分数 |\n| --- | --- | --- | --- | --- |\n| 粤城样本大学 | 计算机科学与技术 | 物理类 | 普通类 | 2024 年 19,000 位、2025 年 21,000 位、2026 年 20,000 位 |\n来源：本地历史录取库。\n历史记录仅供参考，目标年度资格与计划待核实\n\n课程\n培养方案列出程序设计、数据结构和计算机组成原理。\n来源：https://sample-a.example/teaching/cs\n课程摘要及适用年度待核实。网页摘要的适用年度与正式原文待核实",
+      "profile": {
+        "basic_info": {
+          "province": "广东",
+          "subject_type": "物理类",
+          "province_rank": 20000,
+          "target_year": 2027,
+          "selected_subjects": [
+            "物理",
+            "化学",
+            "地理"
+          ]
+        },
+        "constraints": {
+          "excluded_cities": [
+            "深圳"
+          ],
+          "annual_budget_max": 30000,
+          "accept_sino_foreign": false
+        }
+      },
+      "tools": [
+        {
+          "role": "admissions",
+          "name": "query_candidates",
+          "ok": true
+        },
+        {
+          "role": "admissions",
+          "name": "submit_report",
+          "ok": true
+        },
+        {
+          "role": "major_research",
+          "name": "search_sources",
+          "ok": true
+        },
+        {
+          "role": "major_research",
+          "name": "submit_report",
+          "ok": true
+        },
+        {
+          "role": "coordinator",
+          "name": "research_program",
+          "ok": true
+        }
+      ],
+      "tool_errors": [],
+      "reports": [
+        {
+          "findings": "培养方案列出程序设计、数据结构和计算机组成原理。\n来源：https://sample-a.example/teaching/cs",
+          "source_ids": [
+            "eval-course-a"
+          ]
+        },
+        {
+          "findings": "| 院校 | 专业 | 科类 | 招生类型 | 历年最低位次与分数 |\n| --- | --- | --- | --- | --- |\n| 粤城样本大学 | 计算机科学与技术 | 物理类 | 普通类 | 2024 年 19,000 位、2025 年 21,000 位、2026 年 20,000 位 |",
+          "source_ids": [
+            "eval-history-1"
+          ]
+        }
+      ],
+      "plans": []
+    },
+    {
+      "case_id": "E19",
+      "mode": "live",
+      "passed": true,
+      "checks": {
+        "plan_saved": true,
+        "starts_after_admissions_report": true,
+        "starts_before_optional_course_finishes": true,
+        "reads_admissions_report": true,
+        "optional_result_or_cancellation_logged": true,
+        "optional_status_visible": true,
+        "expected_status": true
+      },
+      "status": "completed",
+      "provider_error": null,
+      "input_text": "请为粤城样本大学的计算机科学与技术做一份志愿研究草案。一边查历年录取，一边看看课程；招生报告出来就先做草案，课程摘要可后补。",
+      "role_timeline": [
+        {
+          "role": "major_research",
+          "tool_or_model": "search_sources",
+          "status": "cancelled",
+          "start_seconds": 13.458,
+          "end_seconds": 44.273
+        },
+        {
+          "role": "admissions",
+          "tool_or_model": "query_candidates",
+          "status": "completed",
+          "start_seconds": 13.46,
+          "end_seconds": 13.463
+        },
+        {
+          "role": "admissions",
+          "tool_or_model": "submit_report",
+          "status": "completed",
+          "start_seconds": 13.465,
+          "end_seconds": 13.467
+        },
+        {
+          "role": "planner",
+          "tool_or_model": "read_artifact",
+          "status": "completed",
+          "start_seconds": 13.474,
+          "end_seconds": 13.475
+        },
+        {
+          "role": "planner",
+          "tool_or_model": "kimi-k3.1-pro",
+          "status": "completed",
+          "start_seconds": 13.485,
+          "end_seconds": 44.231
+        },
+        {
+          "role": "planner",
+          "tool_or_model": "submit_plan",
+          "status": "completed",
+          "start_seconds": 44.259,
+          "end_seconds": 44.264
+        }
+      ],
+      "subtasks": [
+        {
+          "agent": "planner",
+          "status": "completed",
+          "output_artifact_ids": [
+            "artifact_10e3c19494384f8caa56253782954825"
+          ],
+          "error": null
+        },
+        {
+          "agent": "major_research",
+          "status": "cancelled",
+          "output_artifact_ids": [],
+          "error": "主任务已结束，子任务未完成"
+        },
+        {
+          "agent": "admissions",
+          "status": "completed",
+          "output_artifact_ids": [
+            "artifact_5d8734e5497645b2b5f6d486cbef6eca"
+          ],
+          "error": null
+        }
+      ],
+      "model": "kimi-k3.1-pro",
+      "duration_seconds": 44.299,
+      "model_calls": 2,
+      "tool_calls": 6,
+      "tokens": 6515,
+      "reply": "已保存第 1 版志愿研究草案，共 1 条候选。待核实事项包括专业组与正式填报规则。可在志愿表中查看草案及来源。\n\n课程：本轮结束时仍在查询，已停止。",
+      "profile": {
+        "basic_info": {
+          "province": "广东",
+          "subject_type": "物理类",
+          "province_rank": 20000,
+          "target_year": 2027,
+          "selected_subjects": [
+            "物理",
+            "化学",
+            "地理"
+          ]
+        },
+        "constraints": {
+          "excluded_cities": [
+            "深圳"
+          ],
+          "annual_budget_max": 30000,
+          "accept_sino_foreign": false
+        }
+      },
+      "tools": [
+        {
+          "role": "planner",
+          "name": "read_artifact",
+          "ok": true
+        },
+        {
+          "role": "major_research",
+          "name": "search_sources",
+          "ok": false
+        },
+        {
+          "role": "admissions",
+          "name": "query_candidates",
+          "ok": true
+        },
+        {
+          "role": "admissions",
+          "name": "submit_report",
+          "ok": true
+        },
+        {
+          "role": "coordinator",
+          "name": "research_program",
+          "ok": true
+        },
+        {
+          "role": "planner",
+          "name": "submit_plan",
+          "ok": true
+        }
+      ],
+      "tool_errors": [],
+      "reports": [
+        {
+          "findings": "| 院校 | 专业 | 科类 | 招生类型 | 历年最低位次与分数 |\n| --- | --- | --- | --- | --- |\n| 粤城样本大学 | 计算机科学与技术 | 物理类 | 普通类 | 2024 年 19,000 位、2025 年 21,000 位、2026 年 20,000 位 |",
+          "source_ids": [
+            "eval-history-1"
+          ]
+        }
+      ],
+      "plans": [
+        {
+          "rows": [
+            {
+              "candidate_id": 1,
+              "university_id": "eval-school-1",
+              "university_name": "粤城样本大学",
+              "major_name": "计算机科学与技术",
+              "province": "广东",
+              "city": "广州",
+              "subject_type": "物理类",
+              "enrollment_type": "普通类",
+              "source_id": "eval-history-1",
+              "admission_history": [
+                {
+                  "year": 2024,
+                  "min_rank": 19000
+                },
+                {
+                  "year": 2025,
+                  "min_rank": 21000
+                },
+                {
+                  "year": 2026,
+                  "min_rank": 20000
+                }
+              ],
+              "differences": [],
+              "unverified": [
+                "专业组与正式填报规则"
+              ],
+              "historical_risk": {
+                "candidate_id": 1,
+                "source_id": "eval-history-1",
+                "status": "ok",
+                "method": "median_of_last_three_recorded_years",
+                "target_year": 2027,
+                "years": [
+                  2024,
+                  2025,
+                  2026
+                ],
+                "valid_rank_years": [
+                  2024,
+                  2025,
+                  2026
+                ],
+                "reference_rank": 20000,
+                "min_rank": 19000,
+                "max_rank": 21000,
+                "rank_volatility": 816.5,
+                "rank_trend": "easier",
+                "user_rank": 20000,
+                "rank_margin": 0,
+                "reference_to_user_ratio": 1.0,
+                "annual_comparisons": [
+                  {
+                    "year": 2024,
+                    "historical_min_rank": 19000,
+                    "rank_margin": -1000
+                  },
+                  {
+                    "year": 2025,
+                    "historical_min_rank": 21000,
+                    "rank_margin": 1000
+                  },
+                  {
+                    "year": 2026,
+                    "historical_min_rank": 20000,
+                    "rank_margin": 0
+                  }
+                ],
+                "warnings": [
+                  "历史位次跨年仅作启发式比较，不是录取概率，不证明当年资格"
+                ]
+              },
+              "qualification": {
+                "status": "eligible",
+                "target_year": 2027,
+                "policy_ids": [
+                  "eval-policy-1"
+                ],
+                "sources": [
+                  {
+                    "policy_id": "eval-policy-1",
+                    "url": "https://sample-a.example/admissions/2027",
+                    "title": "合成招生规则",
+                    "reviewed_by": "eval-reviewer"
+                  }
+                ],
+                "data_version": "a0a2035cc3b145c5caa049f12b17bbadfc859f84b28be37ad3ed4c920cb57b6a",
+                "checks": [
+                  "已核对必选科目",
+                  "目标年度存在招生计划",
+                  "已核实年度总费用不超过预算"
+                ],
+                "missing": [],
+                "differences": [],
+                "rule_snapshots": [
+                  {
+                    "university_id": "eval-school-1",
+                    "major_name": "计算机科学与技术",
+                    "enrollment_type": "普通类",
+                    "province": "广东",
+                    "subject_type": "物理类",
+                    "policy_id": "eval-policy-1",
+                    "target_year": 2027,
+                    "group_code": "201",
+                    "required_subjects": [
+                      "物理",
+                      "化学"
+                    ],
+                    "enrollment_count": 12,
+                    "annual_tuition": 6000,
+                    "annual_total_cost": 20000,
+                    "campus": "主校区",
+                    "source_url": "https://sample-a.example/admissions/2027",
+                    "source_title": "合成招生规则",
+                    "reviewed": true,
+                    "reviewed_by": "eval-reviewer"
+                  }
+                ],
+                "scope": "仅检查已建模条件，不能代替官方报考资格审核",
+                "group_code": "201",
+                "annual_tuition": 6000,
+                "annual_total_cost": 20000,
+                "enrollment_count": 12,
+                "campus": "主校区"
+              },
+              "eligibility": "eligible",
+              "reason": "广州校区普通类计算机科学与技术，城市不在排除范围内，选科方向为物理类。2024—2026年最低录取位次分别为19000、21000、20000，对应历史差额为-1000、+1000、0名，整体围绕考生20000名波动。",
+              "tradeoffs": "三年录取位次有波动，2024年考生位次低于该年录取要求1000名，2026年则恰好持平，历史比较未显示稳定余量。最低分、学费、课程内容及中外合作属性未提供，预算与课程适配待核实；专业组与正式填报规则也待核实。",
+              "source_ids": [
+                "eval-history-1"
+              ]
+            }
+          ],
+          "excluded": [],
+          "review_id": "artifact_a6e9934fdbeb4c1eb15a3363f9dcc8e3"
+        }
+      ]
+    }
+  ],
+  "not_run": [],
+  "passed_basis": "自动断言，人工复核另记"
+}

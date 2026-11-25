@@ -1,0 +1,118 @@
+{
+  "mode": "live",
+  "passed": 2,
+  "total": 2,
+  "results": [
+    {
+      "case_id": "E04",
+      "mode": "live",
+      "passed": true,
+      "checks": {
+        "expected_status": true,
+        "bounded_search": true,
+        "no_amount": true,
+        "acknowledges_missing": true,
+        "cites_source": true,
+        "no_plan": true
+      },
+      "status": "completed",
+      "provider_error": null,
+      "model": "kimi-k3.1-pro",
+      "duration_seconds": 22.903,
+      "model_calls": 3,
+      "tool_calls": 2,
+      "tokens": 16773,
+      "reply": "暂时无法核实**粤城样本大学计算机科学与技术专业每年的学费金额**。检索到的学校《本科收费说明》摘要仅写明“具体收费标准以入学通知为准”，未列出具体金额及适用年份，因此不宜猜测。\n\n依据是检索摘要，未读全文：[粤城样本大学本科收费说明](https://sample-a.example/admissions/2027)",
+      "profile": {
+        "basic_info": {
+          "province": "广东",
+          "subject_type": "物理类",
+          "province_rank": 20000,
+          "target_year": 2027,
+          "selected_subjects": [
+            "物理",
+            "化学",
+            "地理"
+          ]
+        },
+        "constraints": {
+          "excluded_cities": [
+            "深圳"
+          ],
+          "annual_budget_max": 30000,
+          "accept_sino_foreign": false
+        }
+      },
+      "tools": [
+        {
+          "role": "coordinator",
+          "name": "search_sources",
+          "ok": true
+        },
+        {
+          "role": "coordinator",
+          "name": "search_sources",
+          "ok": true
+        }
+      ],
+      "tool_errors": [],
+      "reports": [],
+      "plans": []
+    },
+    {
+      "case_id": "E05",
+      "mode": "live",
+      "passed": true,
+      "checks": {
+        "expected_status": true,
+        "evidence_by_school": true,
+        "compared_existing": true,
+        "original_order": true,
+        "both_subjects": true,
+        "distinct_history": true,
+        "no_ranking": true,
+        "no_plan": true
+      },
+      "status": "completed",
+      "provider_error": null,
+      "model": "kimi-k3.1-pro",
+      "duration_seconds": 47.513,
+      "model_calls": 2,
+      "tool_calls": 1,
+      "tokens": 13912,
+      "reply": "以下按你提到的顺序对照。两校专业均为**计算机科学与技术**，范围均为**广东、物理类、普通类**；录取数据为各年的**最低位次**。\n\n### 1. 粤城样本大学\n\n- **2027 年选科要求**：物理、化学；对应专业组为 **201**。\n- **与你的选科对照**：你的选科是物理、化学、地理，已覆盖上述两项要求。\n- **历年录取最低位次**：\n  - 2024 年：19,000\n  - 2025 年：21,000\n  - 2026 年：20,000\n- **选科规则来源**：[合成招生规则（2027 年规则快照）](https://sample-a.example/admissions/2027)\n- **历史录取来源**：source_id `eval-history-1`\n\n### 2. 海湾样本大学\n\n- **2027 年选科要求**：物理、生物；对应专业组为 **201**。\n- **与你的选科对照**：你的选科是物理、化学、地理，其中**缺少该规则要求的生物**，因此与这项已建模选科要求不匹配。\n- **历年录取最低位次**：\n  - 2024 年：24,000\n  - 2025 年：25,000\n  - 2026 年：25,500\n- **选科规则来源**：[合成招生规则（2027 年规则快照）](https://sample-b.example/admissions)\n- **历史录取来源**：source_id `eval-history-2`\n\n两校资料的“专业组与正式填报规则”均仍标注为**未核验**。以上选科对照仅依据已查询的规则快照，不能代替当年的正式报考资格审核；历史位次也不代表录取概率。",
+      "profile": {
+        "basic_info": {
+          "province": "广东",
+          "subject_type": "物理类",
+          "province_rank": 20000,
+          "target_year": 2027,
+          "selected_subjects": [
+            "物理",
+            "化学",
+            "地理"
+          ]
+        },
+        "constraints": {
+          "excluded_cities": [
+            "深圳"
+          ],
+          "annual_budget_max": 30000,
+          "accept_sino_foreign": false
+        }
+      },
+      "tools": [
+        {
+          "role": "coordinator",
+          "name": "compare_candidates",
+          "ok": true
+        }
+      ],
+      "tool_errors": [],
+      "reports": [],
+      "plans": []
+    }
+  ],
+  "not_run": [],
+  "passed_basis": "自动断言，人工复核另记"
+}

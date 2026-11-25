@@ -3,6 +3,7 @@ import argparse
 import asyncio
 import copy
 import json
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -121,23 +122,62 @@ async def main():
     load_dotenv(Path(__file__).resolve().parents[1]/'.env')
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--mode',choices=['offline','live'],default='offline')
-    parser.add_argument('--case')
+    parser.add_argument('--suite', choices=['legacy', 'core', 'extended', 'stability'], default='legacy')
+    parser.add_argument('--case', action='append', default=[])
     parser.add_argument('--max-calls',type=int,default=16)
     parser.add_argument('--output',type=Path)
+    parser.add_argument('--repeat', type=int, default=1, help='稳定性套件中每个输入的独立运行次数')
     args=parser.parse_args()
+    if args.repeat < 1 or (args.repeat != 1 and args.suite != 'stability'):
+        parser.error('--repeat 仅在 stability 套件中支持多轮，且必须为正整数')
     if not 1<=args.max_calls<=24:
         parser.error('--max-calls 必须在 1–24 之间')
-    cases=json.loads((Path(__file__).resolve().parents[1]/'evals/cases.json').read_text())
-    if args.case:
-        cases=[case for case in cases if case['id']==args.case]
-        if not cases: parser.error('评测案例不存在')
-    results=[await evaluate(case,args.mode,args.max_calls) for case in cases]
-    report={'mode':args.mode,'passed':sum(r['passed'] for r in results),'total':len(results),'results':results}
-    output=json.dumps(report,ensure_ascii=False,indent=2)
-    if args.output:
-        args.output.parent.mkdir(parents=True,exist_ok=True)
-        args.output.write_text(output+'\n')
-    print(output)
+
+    def report_json(results):
+        report = {'mode': args.mode, 'passed': sum(r['passed'] for r in results),
+                  'total': len(results), 'results': results}
+        if args.suite != 'legacy' or len(results) < len(case_ids):
+            report['not_run'] = case_ids[len(results):]
+        if args.suite != 'legacy':
+            report['passed_basis'] = '自动断言，人工复核另记'
+        output = json.dumps(report, ensure_ascii=False, indent=2)
+        if args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(output + '\n')
+        return output
+
+    def record_progress(results):
+        report_json(results)
+        latest = results[-1]
+        status = latest['provider_error'] or ('自动断言通过' if latest['passed'] else '自动断言失败')
+        print(f"{latest['case_id']} {status} · {latest['duration_seconds']} 秒", file=sys.stderr, flush=True)
+
+    if args.suite != 'legacy':
+        from scripts.evaluate_core import CASES, EXTENDED_CASES, REPHRASED_CASES, evaluate_core
+        if args.mode != 'live' or ModelSettings.from_env().provider != 'qwen':
+            parser.error('评测使用 LLM_PROVIDER=qwen 和 --mode live')
+        suite_cases = {'core': CASES, 'extended': EXTENDED_CASES, 'stability': REPHRASED_CASES}[args.suite]
+        if any(case not in suite_cases for case in args.case):
+            parser.error('评测案例不存在')
+        case_ids = list(dict.fromkeys(case for requested in args.case or list(suite_cases)
+            for case in (['E06', 'E07'] if requested == 'E07' else [requested])))
+        if args.repeat > 1:
+            case_ids = [f'{case}@{trial}' for trial in range(1, args.repeat + 1) for case in case_ids]
+        results = await evaluate_core(case_ids, args.max_calls, record_progress)
+    else:
+        cases=json.loads((Path(__file__).resolve().parents[1]/'evals/cases.json').read_text())
+        if args.case:
+            cases_by_id = {case['id']: case for case in cases}
+            if any(case not in cases_by_id for case in args.case): parser.error('评测案例不存在')
+            cases = [cases_by_id[case] for case in dict.fromkeys(args.case)]
+        case_ids = [case['id'] for case in cases]
+        results = []
+        for case in cases:
+            result = await evaluate(case, args.mode, args.max_calls)
+            results.append(result)
+            if result['provider_error'] == 'quota':
+                break
+    print(report_json(results))
     if not all(r['passed'] for r in results):
         raise SystemExit(1)
 

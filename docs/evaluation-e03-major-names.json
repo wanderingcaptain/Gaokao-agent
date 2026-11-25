@@ -1,0 +1,70 @@
+{
+  "mode": "live",
+  "passed": 1,
+  "total": 1,
+  "results": [
+    {
+      "case_id": "E03",
+      "mode": "live",
+      "passed": true,
+      "checks": {
+        "expected_status": true,
+        "one_direct_lookup": true,
+        "no_delegation": true,
+        "model_call_budget": true,
+        "both_candidate_sources": true,
+        "shows_selected_majors": true,
+        "historical_facts": true,
+        "no_plan": true
+      },
+      "status": "completed",
+      "provider_error": null,
+      "model": "kimi-k3.1-pro",
+      "duration_seconds": 7.252,
+      "model_calls": 1,
+      "tool_calls": 1,
+      "tokens": 4295,
+      "reply": "**广东 · 物理类**。本次查询专业：计算机科学与技术。共匹配 2 条院校专业候选，显示第 1 至 2 条。当前省份和科类的数据覆盖年份为 2024、2025、2026。",
+      "profile": {
+        "basic_info": {
+          "province": "广东",
+          "subject_type": "物理类",
+          "province_rank": 20000,
+          "target_year": 2027,
+          "selected_subjects": [
+            "物理",
+            "化学",
+            "地理"
+          ]
+        },
+        "constraints": {
+          "excluded_cities": [
+            "深圳"
+          ],
+          "annual_budget_max": 30000,
+          "accept_sino_foreign": false
+        }
+      },
+      "tools": [
+        {
+          "role": "coordinator",
+          "name": "lookup_admission_history",
+          "ok": true
+        }
+      ],
+      "tool_errors": [],
+      "reports": [
+        {
+          "findings": "| 院校 | 专业 | 科类 | 招生类型 | 历年最低位次与分数 |\n| --- | --- | --- | --- | --- |\n| 粤城样本大学 | 计算机科学与技术 | 物理类 | 普通类 | 2024 年 19,000 位、2025 年 21,000 位、2026 年 20,000 位 |\n| 海湾样本大学 | 计算机科学与技术 | 物理类 | 普通类 | 2024 年 24,000 位、2025 年 25,000 位、2026 年 25,500 位 |\n\n历史录取数据仅供参考，目标年度报考资格需另行核实。",
+          "source_ids": [
+            "eval-history-1",
+            "eval-history-2"
+          ]
+        }
+      ],
+      "plans": []
+    }
+  ],
+  "not_run": [],
+  "passed_basis": "自动断言，人工复核另记"
+}

@@ -4,7 +4,7 @@ import time
 from copy import deepcopy
 from sqlalchemy import select
 from database.models import (MultiAgentSession, ArtifactRecord, SourceRecord, RunEvent,
-    RunStep, AgentRun, SchemaMigration, SubtaskRecord)
+    RunStep, AgentRun, SchemaMigration, SubtaskRecord, UserKnowledge)
 from contracts.storage import ArtifactEnvelope
 from contracts.artifacts import Subtask
 
@@ -85,6 +85,7 @@ def public_run(run):
     payload = json.loads(run.input_json)
     return {'id': run.id, 'session_id': run.session_id, 'request_id': run.request_id,
         'input_text': payload.get('text', ''), 'confirmed': bool(payload.get('confirmed_ids')),
+        'model_provider': payload.get('model_provider'), 'model_name': payload.get('model_name'),
         'status': run.status, 'attempts': run.attempts, 'created_at': run.created_at,
         'updated_at': run.updated_at, 'cancel_requested': bool(run.cancel_requested),
         'result': json.loads(run.result_json) if run.result_json else None}
@@ -105,16 +106,13 @@ def record_outcome(db, run, session, result):
                 state['pending'].setdefault(cid, {**confirmation, 'retry_after_provider_error': True})
         if not cursor.get('conversation_saved'):
             state['conversation'].extend([{'role': 'user', 'content': json.loads(run.input_json).get('text', '')},
-                                          {'role': 'assistant', 'content': result['text']}])
+                                          {'role': 'assistant', 'content': result['text'], 'run_id': run.id}])
         save_state(db, session, state, run.id)
         cursor.update(conversation_saved=True, phase='done', reply=result)
         run.checkpoint_json = encode(cursor)
 
 
-def migrate(db):
-    """Additive, idempotent migration of legacy session blobs; no table is dropped."""
-    if db.get(SchemaMigration, 1):
-        return
+def migrate_legacy_runs(db):
     for session in db.scalars(select(MultiAgentSession)):
         state = load_state(db, session)
         for request_id, request in state.get('requests', {}).items():
@@ -135,4 +133,20 @@ def migrate(db):
         save_state(db, session, state)
         db.flush()
     db.add(SchemaMigration(version=1, applied_at=time.time()))
+
+
+def migrate(db):
+    """Migrate legacy runs and fill deterministic profile fields."""
+    if db.get(SchemaMigration, 2):
+        return
+    if not db.get(SchemaMigration, 1):
+        migrate_legacy_runs(db)
+    from tools.planning import normalize_gaokao_profile
+    for account in db.scalars(select(UserKnowledge)):
+        profile = json.loads(account.profile_json)
+        normalized = normalize_gaokao_profile(profile)
+        if normalized != profile:
+            account.profile_json = encode(normalized)
+            account.revision += 1
+    db.add(SchemaMigration(version=2, applied_at=time.time()))
     db.commit()

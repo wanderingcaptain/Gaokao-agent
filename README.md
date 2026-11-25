@@ -76,13 +76,15 @@ AGENT_MAX_STEPS 和 AGENT_PAGE_SIZE 可配置。超过预算或模型失败时�
 当前规则只使用现有数据支持的限制与历史位次。预算、具体选科资格、当年招生章程和计划待核实；
 risk_score 是历史启发式指标，不是录取概率。v1 无联网检索；v2 可配置 Tavily 搜索。系统不自动填报。
 
-Qwen 和 DeepSeek 使用各自的 API Key。也可以显式选择本机 Ollama，在运行 Ollama 的终端环境中准备模型：
+工作台输入框下方的模型名称分别取自 `QWEN_MODEL` 和 `DEEPSEEK_MODEL`。模型在每轮提交时锁定，由主 Agent 和子任务共同使用。编辑 `backend/.env` 后，重启服务并刷新工作台即可加载新名称。`LLM_MODEL` 用于未指定供应商的调用。`LLM_BASE_URL` 和 `LLM_API_KEY` 的通用覆盖项只作用于 `LLM_PROVIDER` 指定的默认供应商。
+
+也可以用环境配置在传统填报和程序接口中使用本机 Ollama，在运行 Ollama 的终端环境中准备模型：
 
 ```bash
 ollama pull qwen3:4b
 ```
 
-在 `backend/.env` 中设置 `LLM_PROVIDER=ollama`，然后重启工作台。默认连接 `http://127.0.0.1:11434/v1`，
+在 `backend/.env` 中设置 `LLM_PROVIDER=ollama`，然后重启服务。默认连接 `http://127.0.0.1:11434/v1`，
 本机服务无需配置密钥。可通过 `OLLAMA_MODEL` 选择支持工具调用的模型。若此前设置了通用 `LLM_BASE_URL` 或 `LLM_MODEL`，
 请同步更新或清空这些覆盖项。配置的 Tavily 仍用于查询公开关键词。
 [Ollama 兼容接口](https://docs.ollama.com/api/openai-compatibility)
@@ -104,6 +106,59 @@ AGENT_DEV_MODE=true ../.venv/bin/python -m uvicorn main:app --host 127.0.0.1 --p
 LLM_PROVIDER=qwen PYTHONPATH=backend .venv/bin/python -m scripts.evaluate_agent --mode live
 LLM_PROVIDER=qwen TAVILY_API_KEY='' GAOKAO_TEST_BROWSER=chrome npm run test:browser -- --live
 LLM_PROVIDER=qwen TAVILY_API_KEY='' GAOKAO_TEST_BROWSER=chrome npm run test:browser -- --live --dev-inspector
+```
+
+单独验收 E03 历年录取直查时，运行下面两条命令。浏览器使用隔离历史快照，覆盖计算机相关、指定临床医学和医学相关三种输入。
+
+```bash
+LLM_PROVIDER=qwen PYTHONPATH=backend .venv/bin/python -m scripts.evaluate_agent --mode live --suite core --case E03 --max-calls 2
+LLM_PROVIDER=qwen TAVILY_API_KEY='' GAOKAO_TEST_BROWSER=chrome npm run test:browser -- --live --history-lookup
+```
+
+单独验收 E08 指定候选的确认和制表时，运行以下命令。评测分开记录确认前与确认后的时间。
+
+```bash
+LLM_PROVIDER=qwen PYTHONPATH=backend .venv/bin/python -m scripts.evaluate_agent --mode live --suite core --case E08 --max-calls 4
+LLM_PROVIDER=qwen TAVILY_API_KEY='' GAOKAO_TEST_BROWSER=chrome npm run test:browser -- --live --scoped-plan
+```
+
+验收学费金额缺失、两校比较，以及同一意图改写后的路由稳定性。稳定性套件每轮独立创建会话，并保存每条回复、调用次数、耗时和 token。
+
+```bash
+LLM_PROVIDER=qwen PYTHONPATH=backend .venv/bin/python -m scripts.evaluate_agent --mode live --suite core --case E04 --case E05
+LLM_PROVIDER=qwen PYTHONPATH=backend .venv/bin/python -m scripts.evaluate_agent --mode live --suite stability --repeat 2 --output /tmp/gaokao-stability.json
+```
+
+从 `backend` 目录运行以下命令，可用公开搜索和本地录取快照验证广东工业大学本科课程，需已有千问及 Tavily 配置。
+
+```bash
+LLM_PROVIDER=qwen ../.venv/bin/python -m scripts.evaluate_public_program --live
+```
+
+运行 E09–E19 的后续评测，再单独验收 E20 的浏览器交付。网关返回额度不足时停止后续验收。
+
+```bash
+LLM_PROVIDER=qwen PYTHONPATH=backend .venv/bin/python -m scripts.evaluate_agent --mode live --suite extended --output /tmp/gaokao-e09-e19.json
+LLM_PROVIDER=qwen TAVILY_API_KEY='' GAOKAO_TEST_BROWSER=chrome npm run test:browser -- --live --delivery
+```
+
+单独验收 E13 时，固定数据评测检查四校确认范围和三条规则排除原因，Chrome 检查城市排除在草案和下载文本中的显示。
+
+```bash
+LLM_PROVIDER=qwen PYTHONPATH=backend .venv/bin/python -m scripts.evaluate_agent --mode live --suite extended --case E13 --max-calls 5
+LLM_PROVIDER=qwen TAVILY_API_KEY='' GAOKAO_TEST_BROWSER=chrome npm run test:browser -- --live --excluded-plan
+```
+
+单独验收 E15 时，千问生成确认卡，确认后由后端报告两份学费来源的冲突并保存审核记录。
+
+```bash
+LLM_PROVIDER=qwen PYTHONPATH=backend .venv/bin/python -m scripts.evaluate_agent --mode live --suite extended --case E15 --max-calls 5
+```
+
+单独验收 E17 的位次中位数。用例核对目标年前参与计算的三个年份、每年位次和历史来源。
+
+```bash
+LLM_PROVIDER=qwen PYTHONPATH=backend .venv/bin/python -m scripts.evaluate_agent --mode live --suite extended --case E17 --max-calls 3
 ```
 
 只验收公开学费查询时，使用 `backend/.env` 中已有的 Tavily 配置：

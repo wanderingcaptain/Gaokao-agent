@@ -1,5 +1,5 @@
 """V2 model-facing contracts. IDs, authorization and versions are server-owned."""
-from typing import Literal
+from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 Role = Literal['coordinator', 'major_research', 'admissions', 'planner']
@@ -22,15 +22,13 @@ class Input(BaseModel):
 class Search(Input):
     query: str = Field(min_length=2, max_length=300)
 
-class Query(Input):
-    major: str = Field(default='', max_length=80)
+class HistoryFilters(Input):
     school: str = Field(default='', max_length=100)
     city: str = Field(default='', max_length=50)
     subject_type: str = Field(default='', max_length=20)
     enrollment_type: str = Field(default='', max_length=50)
     years: list[int] = Field(default_factory=list, max_length=20)
     offset: int = Field(default=0, ge=0, le=100000)
-    limit: int = Field(default=20, ge=1, le=50)
 
     @field_validator('years')
     @classmethod
@@ -38,6 +36,52 @@ class Query(Input):
         if any(year < 2000 or year > 2100 for year in value):
             raise ValueError('年份必须在 2000 至 2100 之间')
         return value
+
+class Query(HistoryFilters):
+    major: str = Field(default='', max_length=80)
+    near_profile_rank: bool = False
+    limit: int = Field(default=20, ge=1, le=50)
+
+class HistoryLookup(HistoryFilters):
+    model_config = ConfigDict(json_schema_extra={'anyOf': [
+        {'required': ['major_names'], 'properties': {'major_names': {'minItems': 1}}},
+        {'required': ['school'], 'properties': {'school': {'minLength': 1}}},
+    ]})
+    major_names: list[Annotated[str, Field(min_length=1, max_length=80)]] = Field(
+        default_factory=list, max_length=25, description='从录取库名录选择的完整专业名。单个指定专业只填一个，查询相关方向可填多个。')
+    school: str = Field(default='', max_length=100, description='原问题明确提到的院校。')
+    province: str = Field(default='', max_length=20)
+
+    @model_validator(mode='before')
+    @classmethod
+    def accept_queued_lookup(cls, value):
+        if isinstance(value, dict) and 'major' in value and 'major_names' not in value:
+            fields = dict(value)
+            major = fields.pop('major')
+            return {**fields, 'major_names': [major] if major != '' else []}
+        return value
+
+    @model_validator(mode='after')
+    def focused_query(self):
+        if not self.major_names and not self.school:
+            raise ValueError('请提供要查的专业或院校')
+        return self
+
+class ProgramResearch(Input):
+    school: str = Field(min_length=1, max_length=100)
+    major: str = Field(min_length=1, max_length=80)
+    province: str = Field(default='', max_length=20)
+    subject_type: str = Field(default='', max_length=20)
+    course_optional: bool = Field(default=False, description='已授权制表且用户明确允许课程资料后补时为 true。')
+
+
+class HistoryRankAnalysis(Input):
+    school: str = Field(min_length=1, max_length=100, description='院校完整名称')
+    major: str = Field(min_length=1, max_length=80, description='专业完整名称')
+    target_year: int = Field(ge=2000, le=2100, description='目标填报年份。只使用早于该年的录取记录。')
+    province: str = Field(default='', max_length=20)
+    subject_type: str = Field(default='', max_length=20)
+    enrollment_type: str = Field(default='', max_length=50)
 
 class ListArtifacts(Input):
     role: Literal['coordinator', 'major_research', 'admissions', 'planner', 'reviewer'] | None = None
@@ -79,6 +123,7 @@ class WaitTasks(Input):
     mode: Literal['any', 'all'] = 'all'
 
 class Report(Input):
+    candidate_ids: list[int] = Field(default_factory=list, max_length=45)
     findings: str = Field(min_length=1, max_length=12000)
     source_ids: list[str] = Field(default_factory=list, max_length=60)
     missing: list[str] = Field(default_factory=list, max_length=30)
@@ -87,16 +132,47 @@ class Row(Input):
     candidate_id: int = Field(ge=1)
     reason: str = Field(min_length=1, max_length=2000)
     tradeoffs: str = Field(min_length=1, max_length=2000)
-    source_ids: list[str] = Field(min_length=1, max_length=20)
+    source_ids: list[str] = Field(default_factory=list, max_length=20)
+
+class PlanBatch(Input):
+    rows: list[Row] = Field(min_length=1, max_length=10)
+
+class TierRules(Input):
+    steady_from: int
+    safe_from: int
+
+    @model_validator(mode='after')
+    def ordered(self):
+        if self.safe_from <= self.steady_from:
+            raise ValueError('保档起点必须大于稳档起点')
+        return self
 
 class Plan(Input):
-    rows: list[Row] = Field(min_length=1, max_length=45)
+    tier_rules: TierRules | None = None
+    rows: list[Row] = Field(default_factory=list, max_length=45)
     strategy: str = Field(min_length=1, max_length=4000)
     target_year: int | None = Field(default=None, ge=2000, le=2100)
     base_plan_id: str | None = Field(default=None, min_length=1, max_length=100)
 
+class PlanCandidateName(Input):
+    school: str = Field(min_length=1, max_length=100)
+    major: str = Field(min_length=1, max_length=80)
+    enrollment_type: str = Field(default='', max_length=50)
+
+
 class Confirmation(Input):
     text: str = Field(min_length=1, max_length=12000)
+    candidate_ids: list[Annotated[int, Field(ge=1)]] = Field(default_factory=list, max_length=10,
+        description='用户明确指定且已查到的候选编号。')
+    candidate_names: list[PlanCandidateName] = Field(default_factory=list, max_length=10,
+        description='用户明确指定但尚无候选编号的院校及完整专业名。')
+    needs_research: bool = Field(default=False, description='用户明确要求制表前补充调查时为 true。')
+
+    @model_validator(mode='after')
+    def one_candidate_format(self):
+        if self.candidate_ids and self.candidate_names:
+            raise ValueError('候选编号与名称请选一种方式提交')
+        return self
 
 class Memory(Input):
     kind: Literal['soft', 'hard']
@@ -137,12 +213,14 @@ class ProfileUpdate(Input):
 SCHEMAS = {'get_profile': Input, 'update_profile': ProfileUpdate, 'list_artifacts': ListArtifacts,
     'read_sources': Sources, 'get_candidate_details': Candidates,
     'analyze_historical_risk': Analysis, 'compare_candidates': Comparison, 'validate_plan': Plan,
-    'search_sources': Search, 'query_candidates': Query,
+    'search_sources': Search, 'query_candidates': Query, 'lookup_admission_history': HistoryLookup,
+    'analyze_admission_history': HistoryRankAnalysis, 'research_program': ProgramResearch,
     'read_artifact': Read, 'delegate_task': Delegate, 'wait_tasks': WaitTasks, 'submit_report': Report,
-    'submit_plan': Plan, 'request_confirmation': Confirmation,
+    'stage_plan_rows': PlanBatch, 'submit_plan': Plan, 'request_confirmation': Confirmation,
     'propose_memory': Memory}
 PERMISSIONS = {
-    'coordinator': {'delegate_task', 'wait_tasks', 'read_artifact', 'request_confirmation', 'propose_memory', 'update_profile', 'search_sources'},
+    'coordinator': {'delegate_task', 'wait_tasks', 'read_artifact', 'request_confirmation', 'propose_memory',
+                    'update_profile', 'search_sources', 'research_program', 'lookup_admission_history', 'analyze_admission_history'},
     'major_research': {'search_sources', 'read_artifact', 'submit_report'},
     'admissions': {'search_sources', 'query_candidates', 'read_artifact', 'submit_report'},
     'planner': {'read_artifact', 'submit_report', 'submit_plan'},
@@ -151,7 +229,7 @@ for _role, _permissions in PERMISSIONS.items():
     _permissions.update({'get_profile', 'list_artifacts', 'read_sources'})
     if _role != 'major_research':
         _permissions.update({'get_candidate_details', 'analyze_historical_risk', 'compare_candidates'})
-PERMISSIONS['planner'].add('validate_plan')
+PERMISSIONS['planner'].update({'validate_plan', 'stage_plan_rows'})
 
 DESCRIPTIONS = {
     'get_profile': '读取当前画像、已确认记忆、版本、志愿表授权状态与缺失信息。',
@@ -161,15 +239,19 @@ DESCRIPTIONS = {
     'get_candidate_details': '读取本会话已经查询的候选事实、历史数据和硬约束差异；不发起新调查。',
     'analyze_historical_risk': '按当前画像位次分析最近三个有数据年份的历史位次、中位数、波动及差额。不是概率；可指定目标年排除该年及之后数据。',
     'compare_candidates': '对比已查询候选的学校专业、城市、约束差异和历史位次；保持输入顺序，不替用户选定。',
+    'stage_plan_rows': '暂存本任务的有序候选行，每批最多10条。相同编号更新原行。最终用 submit_plan 省略 rows 提交。',
     'validate_plan': '预检草案的候选、已读来源、版本、重复项、硬约束和修订引用，返回可修正错误，不保存方案。',
     'search_sources': '检索公开资料，直接返回来源链接、摘要与可信度。单个学校或专业的学费、学制、校区等公开事实由主 Agent 使用。优先查官网；不得发送个人身份信息。',
     'query_candidates': '按考生省份查询数据库覆盖年份的专业历史录取。目标年度报考资格仍需核实。',
+    'lookup_admission_history': '只列历年录取记录时使用。至少传 major_names 或 school，只有省份不可查询。major_names 填库内完整名称数组，例如 {"province":"广东","major_names":["计算机科学与技术","软件工程"]}，后端逐项精确匹配。未指定年份时留空。工具成功即交付一页并结束本轮。',
+    'analyze_admission_history': '查指定院校专业并计算目标年前最近三个有录取记录年份的最低位次中位数。必填 school、major、target_year，目标年及之后的记录不参与计算。直接交付年份、位次、中位数及历史来源。',
     'read_artifact': '按编号读取本会话当前画像版本的完整研究报告或测试表。',
+    'research_program': '同时调查同一院校专业的课程和历史录取。一次启动两个有来源的独立报告，已授权时按依赖制表。',
     'delegate_task': '按具体目标委派专业子 Agent。background=true 立即返回任务编号，结果通过 wait_tasks 取得。artifact_ids 只填已有产物。只有委派 planner 生成或更新志愿表需要用户确认。',
     'wait_tasks': '等待指定子任务。any 等任一已有结果，all 等全部。返回完成结果和仍在运行的任务；只等待下一步依赖的任务。',
     'submit_report': '结束本次专业研究，保存结构化结论、实际来源引用和未知项；不能编造来源编号。',
     'submit_plan': '按输入顺序保存测试志愿草稿；校验候选及引用，隔离明确不符合条件者，不代表正式填报资格。',
-    'request_confirmation': '仅在用户明确要求生成或更新志愿表时调用。text 写明要生成或更新的表格范围；院校调查、历史录取和公开资料查询可直接执行。',
+    'request_confirmation': '用户明确要求制表且画像四项齐全时发出授权卡。明确限定院校专业时，必须传齐 candidate_ids 或 candidate_names；多所院校共用一个专业时逐校传 school 和 major。text 只能简述制表范围。按已有硬约束筛选无需补查，用户明确要求先调查才传 needs_research=true。缺画像先追问。',
     'propose_memory': '引用本轮原话记录明确软偏好并提示；硬约束只创建待用户确认的提案。',
 }
 
@@ -177,3 +259,18 @@ def tool_definitions(role: Role):
     return [{'type': 'function', 'function': {'name': name,
         'description': DESCRIPTIONS[name], 'parameters': SCHEMAS[name].model_json_schema()}}
         for name in sorted(PERMISSIONS[role])]
+
+
+def scoped_plan_tool(candidate_ids):
+    parameters = Plan.model_json_schema()
+    rows = parameters['properties']['rows']
+    rows.update(minItems=len(candidate_ids), maxItems=len(candidate_ids),
+                description='按草案顺序提交全部已确认的候选，每个编号仅出现一次。')
+    parameters['required'].append('rows')
+    for field in ('target_year', 'base_plan_id'):
+        parameters['properties'].pop(field)
+    row = parameters['$defs']['Row']['properties']
+    row.pop('source_ids')
+    row['candidate_id']['enum'] = [int(cid) for cid in candidate_ids]
+    return {'type': 'function', 'function': {'name': 'submit_plan', 'parameters': parameters,
+        'description': '提交首次志愿研究草案。必须传 rows，每个已确认候选各填一行。历史来源和年份由后端补齐。'}}

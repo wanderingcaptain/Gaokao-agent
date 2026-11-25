@@ -4,6 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.sqlite import insert
 from database.models import UserKnowledge, UserMemory
 from services.run_store import encode
+from tools.planning import normalize_gaokao_profile
 
 
 def knowledge(db, uid):
@@ -22,15 +23,16 @@ def memories(db, uid):
 
 def refresh(db, uid, state):
     account = knowledge(db, uid)
-    if state.get('knowledge_revision') != account.revision:
-        current_memories = memories(db, uid)
-        current_profile = (json.loads(account.profile_json) if state.get('uses_account_profile', True)
-                           else state.get('profile', {}))
-        if state.get('knowledge_revision') is not None and (
-                state.get('memories') != current_memories or state.get('profile') != current_profile):
-            state['profile_version'] += 1
-        state.update(profile=current_profile, memories=current_memories)
-        state['knowledge_revision'] = account.revision
+    revision_changed = state.get('knowledge_revision') != account.revision
+    current_memories = memories(db, uid) if revision_changed else state.get('memories', [])
+    current_profile = state.get('profile', {})
+    if revision_changed and state.get('uses_account_profile', True):
+        current_profile = json.loads(account.profile_json)
+    current_profile = normalize_gaokao_profile(current_profile)
+    if state.get('knowledge_revision') is not None and (
+            state.get('memories') != current_memories or state.get('profile') != current_profile):
+        state['profile_version'] += 1
+    state.update(profile=current_profile, memories=current_memories, knowledge_revision=account.revision)
     return state
 
 

@@ -1,0 +1,312 @@
+{
+  "mode": "live",
+  "passed": 1,
+  "total": 1,
+  "results": [
+    {
+      "case_id": "E08",
+      "mode": "live",
+      "passed": true,
+      "checks": {
+        "expected_status": true,
+        "one_plan": true,
+        "exact_candidates": true,
+        "matching_sources": true,
+        "qualification": true,
+        "linked_review": true,
+        "draft_only": true,
+        "one_planner_call": true,
+        "one_plan_submission": true,
+        "scoped_confirmation": true,
+        "reuses_history_after_confirmation": true
+      },
+      "status": "completed",
+      "provider_error": null,
+      "before_confirmation_seconds": 22.443,
+      "before_confirmation_model_calls": 2,
+      "before_confirmation_tokens": 9996,
+      "request_to_save_seconds": 47.855,
+      "model": "kimi-k3.1-pro",
+      "duration_seconds": 25.412,
+      "model_calls": 1,
+      "tool_calls": 1,
+      "tokens": 1955,
+      "reply": "已保存第 1 版志愿研究草案，共 2 条候选。待核实事项包括专业组与正式填报规则、缺少适用年度且经过核实的招生规则、学费与预算。可在志愿表中查看草案及来源。",
+      "profile": {
+        "basic_info": {
+          "province": "广东",
+          "subject_type": "物理类",
+          "province_rank": 20000,
+          "target_year": 2027,
+          "selected_subjects": [
+            "物理",
+            "化学",
+            "地理"
+          ]
+        },
+        "constraints": {
+          "excluded_cities": [
+            "深圳"
+          ],
+          "annual_budget_max": 30000,
+          "accept_sino_foreign": false
+        }
+      },
+      "tools": [
+        {
+          "role": "planner",
+          "name": "submit_plan",
+          "ok": true
+        }
+      ],
+      "tool_errors": [],
+      "reports": [
+        {
+          "findings": "已准备确认范围内的历史录取证据。",
+          "source_ids": [
+            "eval-history-1",
+            "eval-history-4"
+          ]
+        }
+      ],
+      "plans": [
+        {
+          "rows": [
+            {
+              "candidate_id": 1,
+              "university_id": "eval-school-1",
+              "university_name": "粤城样本大学",
+              "major_name": "计算机科学与技术",
+              "province": "广东",
+              "city": "广州",
+              "subject_type": "物理类",
+              "enrollment_type": "普通类",
+              "source_id": "eval-history-1",
+              "admission_history": [
+                {
+                  "year": 2024,
+                  "min_rank": 19000
+                },
+                {
+                  "year": 2025,
+                  "min_rank": 21000
+                },
+                {
+                  "year": 2026,
+                  "min_rank": 20000
+                }
+              ],
+              "differences": [],
+              "unverified": [
+                "专业组与正式填报规则"
+              ],
+              "historical_risk": {
+                "candidate_id": 1,
+                "source_id": "eval-history-1",
+                "status": "ok",
+                "method": "median_of_last_three_recorded_years",
+                "target_year": 2027,
+                "years": [
+                  2024,
+                  2025,
+                  2026
+                ],
+                "valid_rank_years": [
+                  2024,
+                  2025,
+                  2026
+                ],
+                "reference_rank": 20000,
+                "min_rank": 19000,
+                "max_rank": 21000,
+                "rank_volatility": 816.5,
+                "rank_trend": "easier",
+                "user_rank": 20000,
+                "rank_margin": 0,
+                "reference_to_user_ratio": 1.0,
+                "annual_comparisons": [
+                  {
+                    "year": 2024,
+                    "historical_min_rank": 19000,
+                    "rank_margin": -1000
+                  },
+                  {
+                    "year": 2025,
+                    "historical_min_rank": 21000,
+                    "rank_margin": 1000
+                  },
+                  {
+                    "year": 2026,
+                    "historical_min_rank": 20000,
+                    "rank_margin": 0
+                  }
+                ],
+                "warnings": [
+                  "历史位次跨年仅作启发式比较，不是录取概率，不证明当年资格"
+                ]
+              },
+              "qualification": {
+                "status": "eligible",
+                "target_year": 2027,
+                "policy_ids": [
+                  "eval-policy-1"
+                ],
+                "sources": [
+                  {
+                    "policy_id": "eval-policy-1",
+                    "url": "https://sample-a.example/admissions/2027",
+                    "title": "合成招生规则",
+                    "reviewed_by": "eval-reviewer"
+                  }
+                ],
+                "data_version": "a0a2035cc3b145c5caa049f12b17bbadfc859f84b28be37ad3ed4c920cb57b6a",
+                "checks": [
+                  "已核对必选科目",
+                  "目标年度存在招生计划",
+                  "已核实年度总费用不超过预算"
+                ],
+                "missing": [],
+                "differences": [],
+                "rule_snapshots": [
+                  {
+                    "university_id": "eval-school-1",
+                    "major_name": "计算机科学与技术",
+                    "enrollment_type": "普通类",
+                    "province": "广东",
+                    "subject_type": "物理类",
+                    "policy_id": "eval-policy-1",
+                    "target_year": 2027,
+                    "group_code": "201",
+                    "required_subjects": [
+                      "物理",
+                      "化学"
+                    ],
+                    "enrollment_count": 12,
+                    "annual_tuition": 6000,
+                    "annual_total_cost": 20000,
+                    "campus": "主校区",
+                    "source_url": "https://sample-a.example/admissions/2027",
+                    "source_title": "合成招生规则",
+                    "reviewed": true,
+                    "reviewed_by": "eval-reviewer"
+                  }
+                ],
+                "scope": "仅检查已建模条件，不能代替官方报考资格审核",
+                "group_code": "201",
+                "annual_tuition": 6000,
+                "annual_total_cost": 20000,
+                "enrollment_count": 12,
+                "campus": "主校区"
+              },
+              "eligibility": "eligible",
+              "reason": "资格状态为 eligible，计算机科学与技术普通类符合本轮限定；历史参考位次为 20000，与考生位次相同，差额为 0。",
+              "tradeoffs": "历史位次差额为 0，未体现额外余量，且仅供比较；专业组与正式填报规则仍待核实。",
+              "source_ids": [
+                "eval-history-1"
+              ]
+            },
+            {
+              "candidate_id": 4,
+              "university_id": "eval-school-4",
+              "university_name": "南川样本大学",
+              "major_name": "计算机科学与技术",
+              "province": "广东",
+              "city": "佛山",
+              "subject_type": "物理类",
+              "enrollment_type": "普通类",
+              "source_id": "eval-history-4",
+              "admission_history": [
+                {
+                  "year": 2024,
+                  "min_rank": 27000
+                },
+                {
+                  "year": 2025,
+                  "min_rank": 25500
+                },
+                {
+                  "year": 2026,
+                  "min_rank": 26000
+                }
+              ],
+              "differences": [],
+              "unverified": [
+                "缺少适用年度且经过核实的招生规则",
+                "专业组与正式填报规则",
+                "学费与预算"
+              ],
+              "historical_risk": {
+                "candidate_id": 4,
+                "source_id": "eval-history-4",
+                "status": "ok",
+                "method": "median_of_last_three_recorded_years",
+                "target_year": 2027,
+                "years": [
+                  2024,
+                  2025,
+                  2026
+                ],
+                "valid_rank_years": [
+                  2024,
+                  2025,
+                  2026
+                ],
+                "reference_rank": 26000,
+                "min_rank": 25500,
+                "max_rank": 27000,
+                "rank_volatility": 623.61,
+                "rank_trend": "harder",
+                "user_rank": 20000,
+                "rank_margin": 6000,
+                "reference_to_user_ratio": 1.3,
+                "annual_comparisons": [
+                  {
+                    "year": 2024,
+                    "historical_min_rank": 27000,
+                    "rank_margin": 7000
+                  },
+                  {
+                    "year": 2025,
+                    "historical_min_rank": 25500,
+                    "rank_margin": 5500
+                  },
+                  {
+                    "year": 2026,
+                    "historical_min_rank": 26000,
+                    "rank_margin": 6000
+                  }
+                ],
+                "warnings": [
+                  "历史位次跨年仅作启发式比较，不是录取概率，不证明当年资格"
+                ]
+              },
+              "qualification": {
+                "status": "unknown",
+                "target_year": 2027,
+                "policy_ids": [],
+                "sources": [],
+                "data_version": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+                "checks": [],
+                "missing": [
+                  "缺少适用年度且经过核实的招生规则"
+                ],
+                "differences": [],
+                "rule_snapshots": [],
+                "scope": "仅检查已建模条件，不能代替官方报考资格审核"
+              },
+              "eligibility": "unknown",
+              "reason": "计算机科学与技术普通类符合本轮专业限定；历史参考位次为 26000，较考生位次高 6000，该差额仅作历史比较。",
+              "tradeoffs": "资格状态未知；缺少适用年度且经过核实的招生规则，专业组与正式填报规则、学费与预算均待核实，暂不能确认符合每年 30000 元预算。",
+              "source_ids": [
+                "eval-history-4"
+              ]
+            }
+          ],
+          "review_id": "artifact_56db10eebda743388720a47d6e3b25d7"
+        }
+      ]
+    }
+  ],
+  "not_run": [],
+  "passed_basis": "自动断言，人工复核另记"
+}

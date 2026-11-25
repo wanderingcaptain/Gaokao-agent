@@ -12,9 +12,30 @@ from routers import multi_agent
 from test_multi_agent import ScriptClient, SETTINGS
 
 
+TABLE_REPLY = r'''对比结果如下。
+
+| 院校 | 档位 | 学费 | 来源 | 备注 | 原始内容 |
+| :--- | :---: | ---: | --- | --- | --- |
+| **示例大学甲** | 冲 | 5500 | [官网](https://example.com/admissions) | A \| B | <img src=x> |
+| 示例大学乙 | 稳 | 6800 | [站点](javascript:alert(1)) | `待核实` |
+
+术语 | 说明
+--- | ---
+稳 | 历史参考
+
+```markdown
+| 示例表头 | 原样展示 |
+| --- | --- |
+| 甲 | 乙 |
+```
+
+以上是示例数据。'''
+
+
 class BrowserRuntime(MultiAgentRuntime):
     def __init__(self, state, **kwargs):
-        super().__init__(state, settings=SETTINGS, **kwargs)
+        kwargs.setdefault('settings', SETTINGS)
+        super().__init__(state, **kwargs)
 
     async def run(self, text, confirmed_ids=()):
         def artifact_id(role):
@@ -49,14 +70,20 @@ class BrowserRuntime(MultiAgentRuntime):
                 ('propose_memory', {'kind': 'soft', 'field': 'interest', 'quote': text, 'value': '数学'}),
                 '已记录数学兴趣。',
             ]
+        elif text == '测试聊天表格':
+            script = [TABLE_REPLY]
         elif text == '生成计算机类志愿表':
             script = [('request_confirmation', {'text': '生成计算机类志愿表？'})]
+        elif text == '测试长确认':
+            description = '\n'.join(f'{i}．生成草案前需核对本科招生年份、考生省份、科类和选科。'
+                                    for i in range(1, 15))
+            script = [('request_confirmation', {'text': description + '\n确认范围结束。'})]
         else:
             script = [*research, '已完成院校调查。']
         prior_quota_failure = any('模型服务额度不足' in item['content'] for item in self.state['conversation'])
         if confirmed_ids and not prior_quota_failure:
             self.client = QuotaClient([])
-        elif text == '记录数学兴趣':
+        elif text in {'记录数学兴趣', '测试聊天表格'}:
             self.client = StreamingClient(script)
             self.stream_replies = True
         else:
@@ -93,9 +120,11 @@ class FixtureStream:
             yield chunk(tool_calls=[NS(index=0, id=None, function=NS(name=None,
                 arguments=call.function.arguments[10:]))], finish_reason='tool_calls')
         else:
-            yield chunk(content=self.message.content[:3])
+            content = self.message.content
+            split_at = content.index('| 示例大学乙') if content == TABLE_REPLY else 3
+            yield chunk(content=content[:split_at])
             await asyncio.sleep(.85)
-            yield chunk(content=self.message.content[3:], finish_reason='stop')
+            yield chunk(content=content[split_at:], finish_reason='stop')
 
 
 class SlowClient(ScriptClient):

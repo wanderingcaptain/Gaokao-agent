@@ -4,8 +4,11 @@ import json
 import unittest
 from types import SimpleNamespace as NS
 
+import httpx
+from openai import PermissionDeniedError
+
 from agents.runtime import MultiAgentRuntime, new_state
-from test_multi_agent import SETTINGS, candidate
+from test_multi_agent import SETTINGS, candidate, plan_profile
 
 
 def response(*calls, text=''):
@@ -17,6 +20,45 @@ def response(*calls, text=''):
 
 
 class ParallelAgentTests(unittest.IsolatedAsyncioTestCase):
+    async def test_background_quota_interrupts_an_inflight_coordinator(self):
+        resumed = asyncio.Event()
+        coordinator_cancelled = asyncio.Event()
+        calls = []
+
+        async def create(**kwargs):
+            names = {tool['function']['name'] for tool in kwargs['tools']}
+            if 'delegate_task' in names:
+                calls.append('coordinator')
+                if len(calls) == 1:
+                    return response(('background', 'delegate_task', {
+                        'agent': 'major_research', 'goal': '查询课程', 'background': True}))
+                resumed.set()
+                try:
+                    await asyncio.Future()
+                finally:
+                    coordinator_cancelled.set()
+            calls.append('major_research')
+            await resumed.wait()
+            raise PermissionDeniedError('out of credits', response=httpx.Response(403,
+                request=httpx.Request('POST', 'https://example.org')), body={'code': 'insufficient_quota'})
+
+        rt = MultiAgentRuntime(new_state(), client=NS(chat=NS(completions=NS(create=create))), settings=SETTINGS)
+        reply = await asyncio.wait_for(rt.run('查询课程'), timeout=3)
+        self.assertEqual(reply['provider_error'], 'quota')
+        self.assertEqual(reply['status'], 'failed')
+        self.assertTrue(coordinator_cancelled.is_set())
+        self.assertEqual(sorted(calls), ['coordinator', 'coordinator', 'major_research'])
+        self.assertTrue(rt.execution['quota_exhausted'])
+        self.assertFalse(rt.has_pending_subtasks())
+
+        # Resume the checkpoint as if the worker exited just after receiving the error.
+        execution = {**rt.execution, 'phase': 'model', 'reply': None, 'conversation_saved': False}
+        restored = MultiAgentRuntime(rt.state, execution=execution, settings=SETTINGS, client=rt.client)
+        before = list(calls)
+        result = await restored.run('查询课程')
+        self.assertEqual(result['provider_error'], 'quota')
+        self.assertEqual(calls, before)
+
     async def test_fast_report_can_start_planning_before_optional_report(self):
         for need_major in (False, True):
             with self.subTest(need_major=need_major):
@@ -29,6 +71,7 @@ class ParallelAgentTests(unittest.IsolatedAsyncioTestCase):
         counters = {}
         planner_started_before_major = False
         state = new_state()
+        state['profile'] = plan_profile()
         state['pending']['approval'] = {'kind': 'plan', 'profile_version': 1}
 
         async def create(**kwargs):

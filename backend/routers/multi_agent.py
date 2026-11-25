@@ -1,4 +1,5 @@
 """Authenticated v2 conversations, durable submissions and replayable event streams."""
+from collections import defaultdict, deque
 import asyncio
 import json
 import os
@@ -10,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from typing import Literal
 from sqlalchemy import select, update, func
 from database.models import (AdmissionRecord, ConversationSettings, MultiAgentSession,
-    SessionLocal, User, UserProfile, AgentRun, RunEvent, RunStep, UserKnowledge)
+    SessionLocal, User, UserProfile, AgentRun, ArtifactRecord, SourceRecord, RunEvent, RunStep, UserKnowledge)
 from services.auth_service import get_current_user
 from services.run_store import encode, load_state, save_state, public_run, event, record_outcome, TERMINAL
 from services.run_worker import RunWorker
@@ -18,7 +19,9 @@ from services import debug_trace, knowledge
 from agents.runtime import MultiAgentRuntime, RUN_TIMEOUT_SECONDS, new_state
 from agents.schemas import normalize_subjects
 from agents.research import query_history
+from providers.client import CHAT_PROVIDERS, ChatProvider, ModelSettings
 from tools.risk import city_name
+from tools.planning import missing_plan_fields, normalize_gaokao_profile, require_plan_profile
 
 router = APIRouter(prefix='/api/v2/agent', tags=['multi-agent'])
 _workers = {}
@@ -44,6 +47,7 @@ class Message(Input):
     confirmed_ids: list[str] = Field(default_factory=list, max_length=10)
     history_candidate_id: int | None = Field(default=None, gt=0)
     history_plan: Literal[True] | None = None
+    model_provider: ChatProvider | None = None
 
 
 class MemoryEdit(Input):
@@ -52,7 +56,7 @@ class MemoryEdit(Input):
 
 class Basic(Input):
     province: str = Field(min_length=1, max_length=20)
-    subject_type: Literal['物理类', '历史类', '理科', '文科']
+    subject_type: Literal['物理类', '历史类', '理科', '文科'] | None = None
     province_rank: int | None = Field(default=None, ge=1, le=10000000)
     gaokao_score: int | None = Field(default=None, ge=0, le=900)
     target_year: int = Field(ge=2000, le=2100)
@@ -147,7 +151,7 @@ def create(body: Create, user: User = Depends(get_current_user)):
             profile = db.query(UserProfile).filter_by(user_id=user.id, profile_uuid=body.profile_uuid).first()
             if not profile:
                 raise HTTPException(404, '画像不存在')
-            state['profile'] = json.loads(profile.profile_json)
+            state['profile'] = normalize_gaokao_profile(json.loads(profile.profile_json))
         db.add(MultiAgentSession(id=sid, user_id=user.id, state_json=encode(state)))
         db.add(ConversationSettings(session_id=sid, created_at=time.time()))
         db.commit()
@@ -197,6 +201,63 @@ def edit_session(sid: str, body: ConversationEdit, user: User = Depends(get_curr
         return {'ok': True}
 
 
+@router.get('/plans')
+def plan_library(user: User = Depends(get_current_user)):
+    with SessionLocal() as db:
+        body = ArtifactRecord.body_json
+        rows = db.execute(select(ArtifactRecord.session_id, ArtifactRecord.artifact_id,
+            func.coalesce(ConversationSettings.title, func.substr(func.json_extract(
+                MultiAgentSession.state_json, '$.conversation[0].content'), 1, 40)).label('title'),
+            ConversationSettings.archived.label('archived'),
+            func.json_extract(body, '$.plan_version').label('version'),
+            func.json_extract(body, '$.target_year').label('year'),
+            func.json_array_length(body, '$.rows').label('count'),
+            func.json_extract(body, '$.created_at').label('created_at'))
+            .join(MultiAgentSession, MultiAgentSession.id == ArtifactRecord.session_id)
+            .outerjoin(ConversationSettings, ConversationSettings.session_id == MultiAgentSession.id)
+            .where(MultiAgentSession.user_id == user.id, func.json_type(body, '$.rows') == 'array')
+            .order_by(func.json_extract(body, '$.created_at').desc(), ArtifactRecord.artifact_id))
+        return {'plans': [dict(row) for row in rows.mappings()]}
+
+
+@router.get('/plans/{sid}/{aid}')
+def read_plan(sid: str, aid: str, user: User = Depends(get_current_user)):
+    with SessionLocal() as db:
+        session = owned(db, sid, user.id)
+        record = db.get(ArtifactRecord, (sid, aid))
+        plan = json.loads(record.body_json) if record else {}
+        if not isinstance(plan.get('rows'), list):
+            raise HTTPException(404, '志愿表不存在')
+        plan.pop('contract', None)
+        review_id = plan.get('review_id')
+        review_record = db.get(ArtifactRecord, (sid, review_id)) if review_id else None
+        review = json.loads(review_record.body_json) if review_record else None
+        if review:
+            review.pop('contract', None)
+        sources = db.scalars(select(SourceRecord).where(SourceRecord.session_id == sid,
+            SourceRecord.source_id.in_(plan.get('source_ids', []))))
+        return {'plan': plan, 'review': review,
+                'profile_version': json.loads(session.state_json).get('profile_version'),
+                'sources': {source.source_id: json.loads(source.body_json) for source in sources}}
+
+
+def link_historical_replies(db, sid, conversation):
+    # Old messages predate run IDs. Match both halves in run order, including repeated turns.
+    if not any(m['role'] == 'assistant' and not m.get('run_id') for m in conversation):
+        return
+    matches = defaultdict(deque)
+    for rid, prompt, reply in db.execute(select(AgentRun.id,
+            func.json_extract(AgentRun.input_json, '$.text'), func.json_extract(AgentRun.result_json, '$.text'))
+            .where(AgentRun.session_id == sid, AgentRun.result_json.is_not(None))
+            .order_by(AgentRun.created_at, AgentRun.id)):
+        matches[prompt, reply].append(rid)
+    for previous, message in zip(conversation, conversation[1:]):
+        if previous['role'] == 'user' and message['role'] == 'assistant':
+            ids = matches.get((previous['content'], message['content']))
+            if ids:
+                message.setdefault('run_id', ids.popleft())
+
+
 @router.get('/sessions/{sid}')
 def read(sid: str, user: User = Depends(get_current_user)):
     with SessionLocal() as db:
@@ -206,6 +267,9 @@ def read(sid: str, user: User = Depends(get_current_user)):
             knowledge.refresh(db, user.id, state)
             db.commit()  # Do not write a session projection from a read request.
         state.pop('requests', None)
+        link_historical_replies(db, sid, state.get('conversation', []))
+        if missing_plan_fields(state):
+            state['pending'] = {key: item for key, item in state['pending'].items() if item['kind'] != 'plan'}
         runs = list(db.scalars(select(AgentRun).where(AgentRun.session_id == sid).order_by(AgentRun.created_at.desc()).limit(30)))
         state['trace'] = [{'role': step.role, 'tool': step.name, 'ok': bool(step.ok)}
             for step in db.scalars(select(RunStep).join(AgentRun, AgentRun.id == RunStep.run_id)
@@ -214,6 +278,15 @@ def read(sid: str, user: User = Depends(get_current_user)):
         input_saved = bool(active and json.loads(active.checkpoint_json).get('conversation_saved'))
         return {'id': sid, 'running': row.active_request_id is not None, 'input_saved': input_saved, 'state': state,
                 'runs': [public_run(run) for run in runs]}
+
+
+@router.get('/models')
+def chat_models(_user: User = Depends(get_current_user)):
+    settings = [ModelSettings.from_env(provider) for provider in CHAT_PROVIDERS]
+    default = ModelSettings.from_env().provider
+    return {'default_provider': default if default in CHAT_PROVIDERS else 'qwen',
+            'models': [{'provider': item.provider, 'name': item.model, 'configured': item.has_api_key}
+                       for item in settings]}
 
 
 @router.post('/sessions/{sid}/messages')
@@ -229,11 +302,18 @@ async def message(sid: str, body: Message, request: Request, response: Response,
         row = owned(db, sid, user.id)
         previous = db.scalar(select(AgentRun).where(AgentRun.session_id == sid, AgentRun.request_id == body.request_id))
         if previous:
-            if json.loads(previous.input_json) != payload:
+            previous_payload = json.loads(previous.input_json)
+            previous_payload.pop('model_name', None)
+            if previous_payload != payload:
                 raise HTTPException(409, '同一请求编号内容不同')
             rid = previous.id
         else:
             require_idle(db, user.id)
+            if body.model_provider:
+                selected = ModelSettings.from_env(body.model_provider)
+                if not selected.has_api_key:
+                    raise HTTPException(422, f'{selected.model} 尚未配置 API 密钥，请选择其他模型')
+                payload['model_name'] = selected.model
             settings = db.get(ConversationSettings, sid)
             if settings and settings.archived:
                 raise HTTPException(409, '恢复归档对话后可继续研究')
@@ -250,6 +330,15 @@ async def message(sid: str, body: Message, request: Request, response: Response,
             if any(state['pending'].get(cid, {}).get('profile_version') != state['profile_version']
                    for cid in body.confirmed_ids):
                 raise HTTPException(422, '确认项已使用或过期，请查看当前确认项')
+            plan_confirmations = [state['pending'][cid] for cid in body.confirmed_ids
+                                  if state['pending'][cid]['kind'] == 'plan']
+            if len(plan_confirmations) > 1 and any(item.get('candidate_sources') for item in plan_confirmations):
+                raise HTTPException(422, '已有明确候选范围的志愿草案请分别确认')
+            if plan_confirmations:
+                try:
+                    require_plan_profile(state)
+                except ValueError as exc:
+                    raise HTTPException(422, str(exc)) from exc
             confirmed_candidates = {state['pending'][cid].get('history_candidate_id') for cid in body.confirmed_ids}
             if len(confirmed_candidates - {None}) > 1:
                 raise HTTPException(422, '不同历史候选的志愿草案请分别确认')
@@ -397,10 +486,15 @@ def set_profile(body: ProfileEdit, user: User = Depends(get_current_user)):
         changes = body.model_dump()
         if 'gaokao_score' not in body.basic_info.model_fields_set:
             changes['basic_info'].pop('gaokao_score')
+        if 'subject_type' not in body.basic_info.model_fields_set:
+            changes['basic_info'].pop('subject_type')
         if 'preferred_cities' not in body.constraints.model_fields_set:
             changes['constraints'].pop('preferred_cities')
         for group, values in changes.items():
             profile.setdefault(group, {}).update(values)
+        profile = normalize_gaokao_profile(profile, explicit_subject_type='subject_type' in changes['basic_info'])
+        if not profile['basic_info'].get('subject_type'):
+            raise HTTPException(422, '请填写科类，或填写广东新高考的三门选科供系统识别。')
         if json.loads(account.profile_json) != profile:
             account.profile_json = encode(profile)
             account.revision += 1

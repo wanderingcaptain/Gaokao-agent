@@ -51,6 +51,15 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(result['status'], 'eligible')
         self.assertEqual(result['policy_ids'], ['p2'])
 
+    def test_exclusion_reasons_name_missing_subjects_and_verified_costs(self):
+        user = profile()
+        user['basic_info']['selected_subjects'] = ['物理', '政治', '地理']
+        result = assess(fact(), user, 2027, [policy(required_subjects=['物理', '思想政治', '生物', '化学'], annual_total_cost=35000)])
+        self.assertEqual(result['differences'], ['考生缺少必选科目生物、化学',
+                                                '已核实年度总费用 35,000 元，超过年度预算 30,000 元'])
+        result = assess(fact(), user, 2027, [policy(required_subjects=[], annual_total_cost=None, annual_tuition=36000)])
+        self.assertEqual(result['differences'], ['已核实年度学费 36,000 元，超过年度预算 30,000 元'])
+
     def test_import_validation_idempotency_immutability_and_cycles(self):
         engine = create_engine('sqlite://')
         Base.metadata.create_all(engine)
@@ -110,6 +119,51 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
         policies.append(policy('p2',annual_total_cost=50000,supersedes=['p1']))
         with self.assertRaises(ValueError):
             await rt.execute('planner','read_artifact',{'artifact_id':result['artifact_id']})
+
+    async def test_scoped_plan_reports_policy_conflict_before_planning(self):
+        state = new_state()
+        state['profile'] = profile()
+        client = ScriptClient([])
+        rules = [policy(), policy('p2', annual_tuition=9000, source_url='https://example.edu.cn/alternate')]
+        rt = MultiAgentRuntime(state, settings=SETTINGS, client=client, policies=lambda *_: rules)
+        rt.store_candidates([fact()])
+        state['pending']['approved'] = {'kind': 'plan', 'profile_version': state['profile_version'],
+            'candidate_sources': {'1': 'db1'}, 'user_request': '按现有资料制表，告知学费冲突'}
+
+        result = await rt.run('确认', ['approved'])
+
+        self.assertEqual(result['status'], 'insufficient_data')
+        self.assertIn('6,000 元/年（[来源 1](https://example.edu.cn/policy)）', result['text'])
+        self.assertIn('9,000 元/年（[来源 2](https://example.edu.cn/alternate)）', result['text'])
+        self.assertEqual(client.requests, [])
+        self.assertEqual(state.get('subtasks', {}), {})
+        self.assertEqual(state['plans'], [])
+        self.assertEqual(state['reviews'], [result['review_id']])
+        review = state['artifacts'][result['review_id']]
+        self.assertEqual(review['verdict'], 'revise')
+        self.assertIsNone(review['attempt'])
+        self.assertEqual(review['repair_tasks'][0]['agent'], 'admissions')
+        self.assertEqual(review['policy_conflicts'][0]['fields'][0]['field'], 'annual_tuition')
+
+    async def test_conflict_on_hard_excluded_candidate_does_not_block_scoped_plan(self):
+        state = new_state()
+        state['profile'] = profile()
+        state['profile']['constraints']['excluded_cities'] = ['深圳']
+        client = ScriptClient([('submit_plan', plan(1, 2))])
+        rules = [policy(), policy('p2', annual_tuition=9000)]
+        rt = MultiAgentRuntime(state, settings=SETTINGS, client=client,
+                               policies=lambda candidate, _: rules if candidate['candidate_id'] == 1 else [])
+        rt.store_candidates([fact(city='深圳'), fact(2, university_id='u2', city='广州')])
+        state['pending']['approved'] = {'kind': 'plan', 'profile_version': state['profile_version'],
+            'candidate_sources': {'1': 'db1', '2': 'db2'}}
+
+        result = await rt.run('确认', ['approved'])
+
+        self.assertEqual(result['status'], 'completed')
+        artifact = state['artifacts'][result['artifact_id']]
+        self.assertEqual([row['candidate_id'] for row in artifact['rows']], [2])
+        self.assertEqual([row['candidate_id'] for row in artifact['excluded']], [1])
+        self.assertEqual(len(client.requests), 1)
 
     async def test_targeted_repair_routes_only_requested_role_and_is_bounded(self):
         rt=await self.prepare([policy(),policy('p2',annual_tuition=9000)])

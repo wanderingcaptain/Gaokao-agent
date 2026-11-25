@@ -1,13 +1,15 @@
 """供应商边界：配置、参数、消息回传。业务层不拼接供应商参数。"""
 from dataclasses import dataclass, field
 import os
-from typing import Literal
+from typing import Literal, get_args
 from urllib.parse import urlsplit
 
 from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 
 
 LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
+ChatProvider = Literal["qwen", "deepseek"]
+CHAT_PROVIDERS = get_args(ChatProvider)
 
 
 class ModelConfigurationError(ValueError):
@@ -23,17 +25,25 @@ class ModelSettings:
     thinking: bool = False
     timeout: float = 60.0
 
+    @property
+    def has_api_key(self):
+        return self.api_key not in {"", "your_api_key_here"}
+
     @classmethod
-    def from_env(cls):
-        provider = os.getenv("LLM_PROVIDER", "qwen").strip().lower()
-        if provider not in {"qwen", "deepseek", "ollama"}:
+    def from_env(cls, provider=None):
+        use_default_provider = provider is None
+        default_provider = os.getenv("LLM_PROVIDER", "qwen").strip().lower()
+        if default_provider not in {*CHAT_PROVIDERS, "ollama"}:
             raise ValueError("LLM_PROVIDER 必须为 qwen、deepseek 或 ollama")
+        provider = default_provider if use_default_provider else provider
         prefix = provider.upper()
         defaults = {
             "qwen": ("qwen-plus", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
             "deepseek": ("deepseek-v4-pro", "https://api.deepseek.com"),
             "ollama": ("qwen3:4b", "http://127.0.0.1:11434/v1"),
         }
+        if provider not in defaults:
+            raise ValueError("不支持的模型供应商")
         model, url = defaults[provider]
         thinking = os.getenv("LLM_THINKING", "false").lower()
         if thinking not in {"true", "false"}:
@@ -41,10 +51,15 @@ class ModelSettings:
         timeout = float(os.getenv("LLM_TIMEOUT_SECONDS", "60"))
         if not 0 < timeout <= 300:
             raise ValueError("LLM_TIMEOUT_SECONDS 必须在 (0, 300] 内")
+        # General overrides belong to the default provider. A selected provider always supplies its own model name.
+        overrides = os.environ if provider == default_provider else {}
+        configured_model = os.getenv(prefix + "_MODEL") or model
+        if use_default_provider:
+            configured_model = overrides.get("LLM_MODEL") or configured_model
         return cls(provider=provider,
-                   model=os.getenv("LLM_MODEL") or os.getenv(prefix + "_MODEL") or model,
-                   base_url=os.getenv("LLM_BASE_URL") or os.getenv(prefix + "_BASE_URL") or url,
-                   api_key=os.getenv("LLM_API_KEY") or os.getenv(prefix + "_API_KEY") or "",
+                   model=configured_model,
+                   base_url=overrides.get("LLM_BASE_URL") or os.getenv(prefix + "_BASE_URL") or url,
+                   api_key=(overrides.get("LLM_API_KEY") or os.getenv(prefix + "_API_KEY") or "").strip(),
                    thinking=thinking == "true", timeout=timeout)
 
 
@@ -53,7 +68,7 @@ def create_client(settings: ModelSettings | None = None):
     hostname = urlsplit(settings.base_url).hostname
     local_ollama = settings.provider == "ollama" and hostname in LOOPBACK_HOSTS
     api_key = "ollama" if local_ollama else settings.api_key
-    if not api_key or api_key == "your_api_key_here":
+    if not (local_ollama or settings.has_api_key):
         raise ModelConfigurationError(f"未配置 {settings.provider.upper()}_API_KEY 或 LLM_API_KEY")
     direct_hosts = {host.strip().lower() for host in os.getenv("LLM_NO_PROXY", "").split(",") if host.strip()}
     http_client = DefaultAsyncHttpxClient(trust_env=False) if local_ollama or hostname in direct_hosts else None

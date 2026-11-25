@@ -5,16 +5,27 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>高考 Agent · 志愿研究室</title>
   <meta name="description" content="查历年录取、探索专业、比较院校，保留志愿研究的方案与来源。">
-  <link rel="stylesheet" href="/static/chat.css?v=a7844e2b5420">
-  <script src="/static/chat.js?v=fe96fab668f8" defer></script>
+  <link rel="stylesheet" href="/static/chat.css?v=5469766b2f18">
+  <script src="/static/research-documents.js?v=4247cb6c46fa" defer></script>
+  <script src="/static/chat.js?v=d14235c50e6b" defer></script>
 </head>
 <body>
 <header class="app-header">
   <a class="brand" href="/"><span class="mark" aria-hidden="true">志</span>高考 Agent</a>
+  <div id="conversation-head" class="conversation-head" hidden>
+    <div class="conversation-title">
+      <h1 id="conversation-title">新对话</h1>
+      <span id="task-status" class="badge" aria-live="polite" hidden></span>
+    </div>
+    <button id="history-open" class="header-control" type="button">查历年录取</button>
+  </div>
   <div class="header-links">
-    <a href="/form">传统填报表单</a>
+    <a id="plans-home" class="header-control" href="/plans" hidden>志愿表</a>
+    <a class="header-control header-legacy" href="/form" aria-label="传统填报表单">
+      <span class="full-label">传统填报表单</span><span class="compact-label">传统表单</span>
+    </a>
     <span id="account-name" hidden></span>
-    <button id="logout" class="quiet" type="button" hidden>退出</button>
+    <button id="logout" class="header-control" type="button" hidden>退出</button>
   </div>
 </header>
 
@@ -50,9 +61,10 @@
 
 <main id="workspace" class="workspace" hidden>
   <div class="mobile-tools">
-    <button id="toggle-sessions" type="button" class="quiet" aria-controls="sidebar" aria-expanded="false">对话</button>
-    <button id="toggle-details" type="button" class="quiet" aria-controls="inspector" aria-expanded="false">条件与成果</button>
-    <button id="mobile-history" type="button" class="quiet">查历年录取</button>
+    <button id="toggle-sessions" type="button" class="header-control" aria-controls="sidebar" aria-expanded="false">对话</button>
+    <button id="toggle-details" type="button" class="header-control" aria-controls="inspector" aria-expanded="false">考生条件</button>
+    <button id="mobile-history" type="button" class="header-control">查历年录取</button>
+    <a class="header-control" href="/form" aria-label="传统填报表单">传统表单</a>
   </div>
   <aside id="sidebar" class="sidebar">
     <button id="new-session" class="new-session" type="button">＋ 新对话</button>
@@ -63,28 +75,19 @@
   </aside>
 
   <section class="conversation" aria-labelledby="conversation-title">
-    <div class="conversation-head">
-      <div class="conversation-title">
-        <h1 id="conversation-title">新对话</h1>
-        <span id="task-status" class="badge" aria-live="polite" hidden></span>
-      </div>
-      <div class="actions">
-        <button id="history-open" class="secondary" type="button">查历年录取</button>
-        <button id="session-settings" class="quiet" type="button" hidden>对话设置</button>
-      </div>
-    </div>
     <div id="other-run" class="context-bar" hidden><span>另一对话的研究在后台进行。</span><button id="go-to-run" class="quiet" type="button">查看研究</button></div>
     <div id="session-context" class="context-bar" hidden></div>
     <div id="messages" role="log" aria-label="消息" aria-live="polite"></div>
-    <section id="execution" class="execution" hidden aria-label="研究进度">
-      <div class="section-top"><span id="progress-text" role="status">正在准备研究…</span><button id="cancel" class="quiet" type="button">停止</button></div>
-      <details id="execution-details"><summary>执行记录</summary><ol id="progress-steps"></ol></details>
-    </section>
     <section id="confirmations" aria-label="待你确认的操作" hidden></section>
     <form id="message-form">
       <label class="sr-only" for="message">发送研究问题</label>
-      <textarea id="message" rows="3" maxlength="4000" placeholder="例如：我喜欢数学和动手实践，想比较计算机和电子信息。" required></textarea>
-      <div class="compose-bottom"><span id="composer-hint" class="subtle">Enter 发送 · Shift + Enter 换行</span><button id="send" type="submit">发送 <span aria-hidden="true">↑</span></button></div>
+      <textarea id="message" rows="1" maxlength="4000" placeholder="输入你想研究的问题" required></textarea>
+      <div class="compose-bottom">
+        <select id="model-select" aria-label="模型" disabled></select>
+        <span id="composer-hint" class="subtle">Enter 发送 · Shift + Enter 换行</span>
+        <button id="cancel" class="secondary" type="button" hidden>停止</button>
+        <button id="send" type="submit">发送 <span aria-hidden="true">↑</span></button>
+      </div>
     </form>
     <div id="archived-composer" class="context-bar" hidden><span>此对话已归档。</span><button id="restore-session" class="secondary" type="button">恢复对话</button></div>
   </section>
@@ -101,10 +104,6 @@
         <ol id="dev-timeline" class="dev-timeline" aria-label="执行时间线"></ol>
       </div>
     </details>
-    <section>
-      <div class="section-top"><h2>研究成果</h2><span id="artifact-count" class="subtle">0 份</span></div>
-      <div id="artifacts"><p class="empty">研究报告、审核和方案会出现在这里。</p></div>
-    </section>
     <section>
       <div class="section-top"><h2>我的考生条件</h2><button id="edit-profile" type="button" class="quiet">编辑</button></div>
       <p id="profile-summary" class="subtle">可以先聊专业。保存考生条件后，可以对照省位次和选科。</p>
@@ -126,7 +125,7 @@
       <label>招生省份<input name="province" list="province-list" required maxlength="20" placeholder="例如广东"></label>
       <datalist id="province-list"></datalist>
       <label>目标年份<input name="target_year" type="number" min="2000" max="2100" required></label>
-      <label>科类<select name="subject_type" required><option value="">请选择</option><option>物理类</option><option>历史类</option><option>理科</option><option>文科</option></select></label>
+      <label>科类<select name="subject_type"><option value="">按广东选科自动识别</option><option>物理类</option><option>历史类</option><option>理科</option><option>文科</option></select></label>
       <label>省位次<input name="province_rank" type="number" min="1" max="10000000" placeholder="可以稍后补充"></label>
       <label>高考总分<input name="gaokao_score" type="number" min="0" max="900" placeholder="可以稍后补充"></label>
       <label>每年最高预算（元）<input name="annual_budget_max" type="number" min="0" max="10000000" placeholder="暂不确定"></label>
@@ -153,10 +152,17 @@
     <div class="actions"><button type="submit">保存标题</button><button id="copy-link" class="quiet" type="button">复制链接</button><button id="archive-session" class="quiet" type="button">归档</button></div>
   </form>
 </dialog>
-<dialog id="artifact-dialog" class="wide-dialog" aria-labelledby="artifact-title">
-  <div class="dialog-head"><h2 id="artifact-title">研究详情</h2><div class="actions"><button id="export-artifact" class="secondary" type="button">下载报告</button><button class="quiet" type="button" data-close>关闭</button></div></div>
-  <div id="artifact-content" class="dialog-body"></div>
-</dialog>
+<main id="plan-page" hidden>
+  <header class="plan-head"><a id="back-to-chat" class="header-control" href="/">返回对话</a><h1>志愿表</h1></header>
+  <div class="plan-layout">
+    <nav id="plan-library" aria-label="我的志愿表"></nav>
+    <section class="plan-sheet" aria-labelledby="artifact-title">
+      <div class="sheet-head"><h2 id="artifact-title">我的志愿表</h2>
+        <button id="export-artifact" type="button" class="header-control" hidden>下载志愿表</button></div>
+      <div id="artifact-content"></div>
+    </section>
+  </div>
+</main>
 <dialog id="history-dialog" class="wide-dialog" aria-labelledby="history-title">
   <div class="dialog-head"><h2 id="history-title">历年录取查询</h2><button class="quiet" type="button" data-close>关闭</button></div>
   <div class="dialog-body">
