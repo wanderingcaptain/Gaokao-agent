@@ -1,0 +1,109 @@
+{
+  "mode": "live",
+  "passed": 2,
+  "total": 2,
+  "results": [
+    {
+      "case_id": "E21",
+      "mode": "live",
+      "passed": true,
+      "checks": {
+        "single_precheck": true,
+        "sourced_explanation": true,
+        "no_draft_or_confirmation": true,
+        "expected_status": true
+      },
+      "status": "insufficient_data",
+      "provider_error": null,
+      "input_text": "我只想学计算机相关的专业，给我生成适合我的志愿表",
+      "model": "kimi-k3.1-pro",
+      "duration_seconds": 10.55,
+      "model_calls": 1,
+      "tool_calls": 1,
+      "tokens": 5530,
+      "reply": "按你在广东的历史类画像，你缺少物理、化学。选普通本科计算机方向，要先核对专业的选科门槛。例如，汕头大学计算机科学与技术在广东省公布的2027年起拟招生目录中要求首选物理、再选化学，按当前选科不能报这个专业。历史位次无法弥补选科差异。\n\n如果你只考虑计算机方向，可以指定想核实的学校或专业；如果也接受高职专科，可以按专科目录另查。最终以当年招生专业目录为准。[广东省教育考试院选科查询](https://www.eeagd.edu.cn/xkcx2027/)",
+      "profile": {
+        "basic_info": {
+          "province": "广东",
+          "subject_type": "历史类",
+          "province_rank": 10000,
+          "target_year": 2027,
+          "selected_subjects": [
+            "历史",
+            "政治",
+            "地理"
+          ]
+        },
+        "constraints": {
+          "excluded_cities": [
+            "深圳"
+          ],
+          "annual_budget_max": 30000,
+          "accept_sino_foreign": false
+        }
+      },
+      "tools": [
+        {
+          "role": "coordinator",
+          "name": "explain_computing_subjects",
+          "ok": true
+        }
+      ],
+      "tool_errors": [],
+      "reports": [],
+      "plans": []
+    },
+    {
+      "case_id": "E22",
+      "mode": "live",
+      "passed": true,
+      "checks": {
+        "single_precheck": true,
+        "sourced_explanation": true,
+        "no_draft_or_confirmation": true,
+        "expected_status": true
+      },
+      "status": "insufficient_data",
+      "provider_error": null,
+      "input_text": "确认：我只想学计算机相关的专业，给我生成适合我的志愿表",
+      "model": "kimi-k3.1-pro",
+      "duration_seconds": 9.76,
+      "model_calls": 1,
+      "tool_calls": 1,
+      "tokens": 4239,
+      "reply": "按你在广东的历史类画像，你缺少物理、化学。选普通本科计算机方向，要先核对专业的选科门槛。例如，汕头大学计算机科学与技术在广东省公布的2027年起拟招生目录中要求首选物理、再选化学，按当前选科不能报这个专业。历史位次无法弥补选科差异。\n\n如果你只考虑计算机方向，可以指定想核实的学校或专业；如果也接受高职专科，可以按专科目录另查。最终以当年招生专业目录为准。[广东省教育考试院选科查询](https://www.eeagd.edu.cn/xkcx2027/)",
+      "profile": {
+        "basic_info": {
+          "province": "广东",
+          "subject_type": "历史类",
+          "province_rank": 10000,
+          "target_year": 2027,
+          "selected_subjects": [
+            "历史",
+            "政治",
+            "地理"
+          ]
+        },
+        "constraints": {
+          "excluded_cities": [
+            "深圳"
+          ],
+          "annual_budget_max": 30000,
+          "accept_sino_foreign": false
+        }
+      },
+      "tools": [
+        {
+          "role": "coordinator",
+          "name": "explain_computing_subjects",
+          "ok": true
+        }
+      ],
+      "tool_errors": [],
+      "reports": [],
+      "plans": []
+    }
+  ],
+  "not_run": [],
+  "passed_basis": "自动断言，人工复核另记"
+}

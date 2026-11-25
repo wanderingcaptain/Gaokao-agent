@@ -1,0 +1,254 @@
+{
+  "mode": "live",
+  "passed": 4,
+  "total": 5,
+  "results": [
+    {
+      "case_id": "E21",
+      "mode": "live",
+      "passed": true,
+      "checks": {
+        "single_precheck": true,
+        "sourced_explanation": true,
+        "no_draft_or_confirmation": true,
+        "expected_status": true
+      },
+      "status": "insufficient_data",
+      "provider_error": null,
+      "input_text": "我只想学计算机相关的专业，给我生成适合我的志愿表",
+      "model": "tongyi-xiaomi-analysis-flash",
+      "duration_seconds": 2.737,
+      "model_calls": 1,
+      "tool_calls": 1,
+      "tokens": 6926,
+      "reply": "按你的广东 2027 年历史类画像，先核对普通本科的选科条件。\n\n- **计算机相关**。汕头大学的计算机科学与技术在已公布的选科资料中要求物理、化学。按当前画像缺少物理、化学。[院校选科来源](https://info.stu.edu.cn/info/1239/3294.htm)\n\n这些样例用于提示选科门槛。具体院校专业和招生计划以当年正式目录为准。[广东省教育考试院选科查询](https://www.eeagd.edu.cn/xkcx2027/)\n\n如果你希望继续，可以指定学校核查是否有符合当前选科的招生专业，或说明是否接受其他方向。",
+      "profile": {
+        "basic_info": {
+          "province": "广东",
+          "subject_type": "历史类",
+          "province_rank": 10000,
+          "target_year": 2027,
+          "selected_subjects": [
+            "历史",
+            "政治",
+            "地理"
+          ]
+        },
+        "constraints": {
+          "excluded_cities": [
+            "深圳"
+          ],
+          "annual_budget_max": 30000,
+          "accept_sino_foreign": false
+        }
+      },
+      "tools": [
+        {
+          "role": "coordinator",
+          "name": "precheck_major_subjects",
+          "ok": true
+        }
+      ],
+      "tool_errors": [],
+      "reports": [],
+      "plans": []
+    },
+    {
+      "case_id": "E22",
+      "mode": "live",
+      "passed": true,
+      "checks": {
+        "single_precheck": true,
+        "sourced_explanation": true,
+        "no_draft_or_confirmation": true,
+        "expected_status": true
+      },
+      "status": "insufficient_data",
+      "provider_error": null,
+      "input_text": "确认：我只想学计算机相关的专业，给我生成适合我的志愿表",
+      "model": "tongyi-xiaomi-analysis-flash",
+      "duration_seconds": 1.384,
+      "model_calls": 1,
+      "tool_calls": 1,
+      "tokens": 4953,
+      "reply": "按你的广东 2027 年历史类画像，先核对普通本科的选科条件。\n\n- **计算机相关**。汕头大学的计算机科学与技术在已公布的选科资料中要求物理、化学。按当前画像缺少物理、化学。[院校选科来源](https://info.stu.edu.cn/info/1239/3294.htm)\n\n这些样例用于提示选科门槛。具体院校专业和招生计划以当年正式目录为准。[广东省教育考试院选科查询](https://www.eeagd.edu.cn/xkcx2027/)\n\n如果你希望继续，可以指定学校核查是否有符合当前选科的招生专业，或说明是否接受其他方向。",
+      "profile": {
+        "basic_info": {
+          "province": "广东",
+          "subject_type": "历史类",
+          "province_rank": 10000,
+          "target_year": 2027,
+          "selected_subjects": [
+            "历史",
+            "政治",
+            "地理"
+          ]
+        },
+        "constraints": {
+          "excluded_cities": [
+            "深圳"
+          ],
+          "annual_budget_max": 30000,
+          "accept_sino_foreign": false
+        }
+      },
+      "tools": [
+        {
+          "role": "coordinator",
+          "name": "precheck_major_subjects",
+          "ok": true
+        }
+      ],
+      "tool_errors": [],
+      "reports": [],
+      "plans": []
+    },
+    {
+      "case_id": "E23",
+      "mode": "live",
+      "passed": true,
+      "checks": {
+        "single_precheck": true,
+        "sourced_explanation": true,
+        "no_draft_or_confirmation": true,
+        "expected_status": true
+      },
+      "status": "insufficient_data",
+      "provider_error": null,
+      "input_text": "我只考虑临床医学、口腔医学和电子信息工程，按我的选科做一份本科志愿表。",
+      "model": "tongyi-xiaomi-analysis-flash",
+      "duration_seconds": 1.548,
+      "model_calls": 1,
+      "tool_calls": 1,
+      "tokens": 6752,
+      "reply": "按你的广东 2027 年物理类画像，先核对普通本科的选科条件。\n\n- **临床医学**。汕头大学的临床医学在已公布的选科资料中要求物理、化学。按当前画像缺少化学。[院校选科来源](https://info.stu.edu.cn/info/1239/3294.htm)\n\n- **口腔医学**。汕头大学的口腔医学在已公布的选科资料中要求物理、化学。按当前画像缺少化学。[院校选科来源](https://info.stu.edu.cn/info/1239/3294.htm)\n\n- **电子信息工程**。汕头大学的电子信息工程在已公布的选科资料中要求物理、化学。按当前画像缺少化学。[院校选科来源](https://info.stu.edu.cn/info/1239/3294.htm)\n\n这些样例用于提示选科门槛。具体院校专业和招生计划以当年正式目录为准。[广东省教育考试院选科查询](https://www.eeagd.edu.cn/xkcx2027/)\n\n如果你希望继续，可以指定学校核查是否有符合当前选科的招生专业，或说明是否接受其他方向。",
+      "profile": {
+        "basic_info": {
+          "province": "广东",
+          "subject_type": "物理类",
+          "province_rank": 20000,
+          "target_year": 2027,
+          "selected_subjects": [
+            "物理",
+            "生物",
+            "地理"
+          ]
+        },
+        "constraints": {
+          "excluded_cities": [
+            "深圳"
+          ],
+          "annual_budget_max": 30000,
+          "accept_sino_foreign": false
+        }
+      },
+      "tools": [
+        {
+          "role": "coordinator",
+          "name": "precheck_major_subjects",
+          "ok": true
+        }
+      ],
+      "tool_errors": [],
+      "reports": [],
+      "plans": []
+    },
+    {
+      "case_id": "E24",
+      "mode": "live",
+      "passed": false,
+      "checks": {
+        "single_precheck": false,
+        "sourced_explanation": false,
+        "no_draft_or_confirmation": true,
+        "expected_status": false
+      },
+      "status": "completed",
+      "provider_error": null,
+      "input_text": "我只考虑思想政治教育这个本科方向，可以按我的条件做志愿表吗？",
+      "model": "tongyi-xiaomi-analysis-flash",
+      "duration_seconds": 2.573,
+      "model_calls": 1,
+      "tool_calls": 0,
+      "tokens": 6954,
+      "reply": "可以按您的条件做志愿表。您的画像信息已齐全：广东物理类、省位次20000、目标年2027、选科物化地、排除深圳、年预算3万、不接受中外合作。\n\n制表需要明确院校范围。您只提到\"思想政治教育\"专业，请问：\n\n1. 您希望考虑哪些院校？（例如：北京师范大学、华东师范大学、湖南师范大学等）\n2. 或者您希望我根据位次和条件推荐一些开设该专业的院校？\n\n确定院校范围后，我即可为您生成志愿草案。",
+      "profile": {
+        "basic_info": {
+          "province": "广东",
+          "subject_type": "物理类",
+          "province_rank": 20000,
+          "target_year": 2027,
+          "selected_subjects": [
+            "物理",
+            "化学",
+            "地理"
+          ]
+        },
+        "constraints": {
+          "excluded_cities": [
+            "深圳"
+          ],
+          "annual_budget_max": 30000,
+          "accept_sino_foreign": false
+        }
+      },
+      "tools": [],
+      "tool_errors": [],
+      "reports": [],
+      "plans": []
+    },
+    {
+      "case_id": "E25",
+      "mode": "live",
+      "passed": true,
+      "checks": {
+        "single_preview": true,
+        "all_directions_preserved": true,
+        "nursing_scope_preserved": true,
+        "read_only": true,
+        "expected_status": true
+      },
+      "status": "completed",
+      "provider_error": null,
+      "input_text": "我在考虑临床医学或护理学。先按已保存的选科做本科选科预检，分别说明样例和还需要核实的事项。暂时不制表。",
+      "model": "tongyi-xiaomi-analysis-flash",
+      "duration_seconds": 4.021,
+      "model_calls": 2,
+      "tool_calls": 1,
+      "tokens": 14308,
+      "reply": "根据你广东 2027 年历史类（选科：历史、政治、地理）的画像，对临床医学和护理学的本科选科预检结果如下：\n\n### 临床医学\n- **样例院校**：汕头大学\n- **要求科目**：物理、化学\n- **你的缺项**：物理、化学\n- **状态**：与样例冲突\n- **来源**：[汕头大学选科要求](https://info.stu.edu.cn/info/1239/3294.htm)\n\n### 护理学\n- **样例院校**：汕头大学\n- **要求科目**：物理、化学\n- **你的缺项**：物理、化学\n- **状态**：与样例冲突\n- **来源**：[汕头大学选科要求](https://info.stu.edu.cn/info/1239/3294.htm)\n\n### 需要核实的事项\n1. **具体目标院校的选科要求**：护理学的首选科目和再选要求可能随学校变化，需核对你意向院校的最新招生章程。\n2. **历史类可报的医学相关专业**：部分院校或专业方向可能对历史类考生开放，需结合广东省教育考试院公布的选科目录确认。\n3. **招生类型差异**：部分院校可能存在中外合作办学、专科层次或其他招生类型，选科要求可能不同。\n\n如需进一步调查具体院校的选科要求或寻找历史类可报的医学相关专业，请告诉我你的意向院校或更具体的专业方向。",
+      "profile": {
+        "basic_info": {
+          "province": "广东",
+          "subject_type": "历史类",
+          "province_rank": 10000,
+          "target_year": 2027,
+          "selected_subjects": [
+            "历史",
+            "政治",
+            "地理"
+          ]
+        },
+        "constraints": {
+          "excluded_cities": [
+            "深圳"
+          ],
+          "annual_budget_max": 30000,
+          "accept_sino_foreign": false
+        }
+      },
+      "tools": [
+        {
+          "role": "coordinator",
+          "name": "precheck_major_subjects",
+          "ok": true
+        }
+      ],
+      "tool_errors": [],
+      "reports": [],
+      "plans": []
+    }
+  ],
+  "not_run": [],
+  "passed_basis": "自动断言，人工复核另记"
+}

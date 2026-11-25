@@ -3,20 +3,23 @@ import asyncio
 import json
 import re
 import time
+from collections import defaultdict, deque
 from copy import deepcopy
 from uuid import uuid4
 
-from agents.schemas import SCHEMAS, PERMISSIONS
+from agents.schemas import MAX_PLAN_REPORT_CANDIDATES, PERMISSIONS, SCHEMAS, PlanAdmissionsReport
 from agents.research import history_major_names, public_query
-from tools.planning import (effective_profile, candidate_detail, historical_risk,
+from tools.planning import (effective_profile, candidate_detail, constraint_differences, historical_risk,
                             missing_plan_fields, normalize_gaokao_profile, require_plan_profile)
+from tools.risk import RATIO_CHONG_MAX, RATIO_WEN_MAX
 from contracts.storage import envelope, digest
 from services.plan_review import review_plan
-from services.qualification import assess
+from services.qualification import assess, subject_requirements_preview, supports_subject_precheck
 from contracts.artifacts import Subtask
 
 
 HISTORY_PAGE_SIZE = 8
+PLAN_MAJOR_FIRST_PAGE_SIZE = 8
 
 
 def history_table(candidates, years):
@@ -45,12 +48,12 @@ class ResearchTools:
             'profile_version': self.state['profile_version'], 'created_at': time.time(), **deepcopy(body),
             'contract': envelope(self.state, aid, role, body)}
         result = {'artifact_id': aid, 'status': 'completed', 'role': role,
-            'summary': body.get('findings', body.get('strategy', '测试草案'))[:1200],
+            'summary': body.get('findings', body.get('strategy', '志愿方案'))[:1200],
             'missing': body.get('missing', [])}
         if role == 'admissions':
             result['candidate_count'] = len(body.get('candidate_sources', {}))
             if result['candidate_count']:
-                result['next_action'] = '若用户请求志愿草案，将此 artifact_id 传给 planner。'
+                result['next_action'] = '若用户请求志愿方案，将此 artifact_id 传给 planner。'
         return result
 
     def record_plan_review(self, validation, *, target_year, source_ids, attempt=None):
@@ -114,6 +117,11 @@ class ResearchTools:
         self.store_sources([{'kind': 'database', **candidate} for candidate in candidates])
         for candidate in candidates:
             self.state['candidates'][str(candidate['candidate_id'])] = deepcopy(candidate)
+
+    def can_precheck_major_subjects(self):
+        if self.history_candidate_id or self.confirmed_candidate_sources() or self.has_pending_subtasks():
+            return False
+        return supports_subject_precheck(effective_profile(self.state).get('basic_info', {}))
 
     def confirmed_candidate_sources(self):
         if self.execution.get('planner_candidate_sources'):
@@ -312,9 +320,44 @@ class ResearchTools:
             self.risk_cache[key] = historical_risk(candidate, profile, year)
         return self.risk_cache[key]
 
+    def shortlist_report_candidates(self, candidate_sources):
+        profile = effective_profile(self.state)
+        confirmed = (self.parent or self).confirmed_candidate_sources()
+        selected = {cid for cid, sid in candidate_sources.items() if confirmed.get(cid) == sid}
+        ranked = []
+        for cid in candidate_sources.keys() - selected:
+            candidate = self.state['candidates'][cid]
+            risk = self.candidate_risk(candidate, profile, None)
+            ratio = risk['reference_to_user_ratio']
+            if ratio is None:
+                tier, distance = 'unknown', float('inf')
+            elif ratio < RATIO_CHONG_MAX:
+                tier, distance = 'reach', abs(risk['rank_margin'])
+            elif ratio <= RATIO_WEN_MAX:
+                tier, distance = 'match', abs(risk['rank_margin'])
+            else:
+                tier, distance = 'safety', abs(risk['rank_margin'])
+            blocked = bool(constraint_differences(candidate, profile))
+            ranked.append((blocked, distance, int(cid), candidate['major_name'], tier))
+
+        # Rotate through the majors and available rank tiers before taking the next closest
+        # candidate from any one group.
+        groups = defaultdict(deque)
+        for blocked, _, cid, major, tier in sorted(ranked):
+            groups[blocked, major, tier].append(str(cid))
+        for blocked in (False, True):
+            pending = deque(group for (excluded, _, _), group in groups.items() if blocked == excluded)
+            while pending and len(selected) < MAX_PLAN_REPORT_CANDIDATES:
+                group = pending.popleft()
+                selected.add(group.popleft())
+                if group:
+                    pending.append(group)
+        return {cid: sid for cid, sid in candidate_sources.items() if cid in selected}
+
     def validate_plan(self, args):
         errors, rows, excluded, seen = [], [], [], set()
         scope = self.confirmed_candidate_sources()
+        handoff_scope = self.execution.get('plan_handoff_candidate_sources', {})
         try:
             if not self.authorized:
                 raise ValueError('生成/更新表格未授权')
@@ -349,6 +392,8 @@ class ResearchTools:
                 candidate = self.known_candidates([item['candidate_id']])[0]
                 if scope and scope.get(str(item['candidate_id'])) != candidate['source_id']:
                     raise ValueError('候选或来源已变化，请按当前证据重新确认')
+                if handoff_scope and handoff_scope.get(str(item['candidate_id'])) != candidate['source_id']:
+                    raise ValueError('候选不在本轮交接的招生报告中')
                 if not any(self.state['sources'].get(sid, {}).get('kind') == 'database'
                            for sid in item['source_ids']):
                     item['source_ids'] = list(dict.fromkeys([candidate['source_id'], *item['source_ids']]))
@@ -384,6 +429,9 @@ class ResearchTools:
                 (['所有提交候选均与硬约束不符，当前没有可排序候选'] if not rows else [])}
 
     async def execute(self, role, name, raw):
+        # Finish a tool call saved by the previous version of the coordinator.
+        if role == 'coordinator' and name == 'explain_computing_subjects' and raw == {}:
+            name, raw = 'precheck_major_subjects', {'majors': ['计算机']}
         if name not in PERMISSIONS.get(role, set()):
             raise ValueError('该角色无权调用此工具')
         if name == 'update_profile' and isinstance(raw, dict) and isinstance(raw.get('selected_subjects'), str):
@@ -392,7 +440,14 @@ class ResearchTools:
             except ValueError:
                 raise ValueError('selected_subjects 请提供科目数组，例如 ["物理", "化学", "生物"]') from None
             raw = {**raw, 'selected_subjects': subjects}
-        args = SCHEMAS[name].model_validate(raw).model_dump()
+        plan_admissions_report = role == 'admissions' and name == 'submit_report' and self.authorized
+        schema = PlanAdmissionsReport if plan_admissions_report else SCHEMAS[name]
+        args = schema.model_validate(raw).model_dump()
+        if name == 'precheck_major_subjects':
+            if not self.can_precheck_major_subjects():
+                raise ValueError('当前画像或制表范围不适用该选科预检')
+            basic = effective_profile(self.state)['basic_info']
+            return subject_requirements_preview(basic, [major.strip() for major in args['majors']])
         if name == 'research_program':
             return await self.schedule_program_research(args)
         if name == 'lookup_admission_history':
@@ -407,7 +462,7 @@ class ResearchTools:
             if not self.state.get('uses_account_profile', True):
                 raise ValueError('本对话使用导入画像，请在账号画像对话中更新')
             if self.authorized:
-                raise ValueError('本轮志愿表操作已经获得授权，请另发一条消息修改条件')
+                raise ValueError('本轮志愿方案操作已经获得授权，请另发一条消息修改条件')
             quote = args.pop('quote').strip()
             if not quote or quote not in self.user_text:
                 raise ValueError('画像更新必须引用本轮用户原话')
@@ -470,9 +525,9 @@ class ResearchTools:
                 'ordering': 'input_order', 'warning': '比较不代表推荐顺序或当年报考资格'}
         if name == 'request_confirmation':
             if self.authorized:
-                raise ValueError('本轮已有志愿表授权。请按已确认范围执行，新增范围需另起一轮。')
+                raise ValueError('本轮已有志愿方案授权。请按已确认范围执行，新增范围需另起一轮。')
             require_plan_profile(self.state)
-            text = args['text']
+            text = re.sub(r'志愿(?:研究|测试)?草案|(?:研究|测试)草案|志愿表', '志愿方案', args['text'])
             confirmation = {'kind': 'plan', 'user_request': self.user_text,
                             'profile_version': self.state['profile_version']}
             if not self.history_candidate_id and (args['candidate_ids'] or args['candidate_names']):
@@ -481,7 +536,7 @@ class ResearchTools:
                 confirmation['needs_research'] = args['needs_research']
                 labels = '\n'.join(f"- {c['university_name']} · {c['major_name']} · {c['enrollment_type']}"
                                    for c in candidates)
-                text = f'是否仅用以下 {len(candidates)} 个候选生成志愿研究草案？\n\n{labels}'
+                text = f'是否仅用以下 {len(candidates)} 个候选生成志愿方案？\n\n{labels}'
                 if args['needs_research']:
                     text += '\n\n确认后先完成你要求的补充调查。'
             cid = 'confirm_' + uuid4().hex
@@ -522,7 +577,7 @@ class ResearchTools:
                    for item in self.execution.get('parallel_tasks', {}).values()):
                 raise ValueError('该角色已有并行任务，请先等待其结果')
             if args['agent'] == 'planner' and not self.authorized:
-                raise ValueError('生成/更新志愿表尚未经用户确认')
+                raise ValueError('生成/更新志愿方案尚未经用户确认')
             artifacts = [self.current_artifact(aid) for aid in args['artifact_ids']]
             if args['agent'] == 'planner' and not any(
                     item['role'] == 'admissions' and item.get('candidate_sources') for item in artifacts):
@@ -578,6 +633,10 @@ class ResearchTools:
                 args.update(candidate_pairs=[(program['school'], program['major'])],
                             province=program['province'], subject_type=program['subject_type'])
             anchor = self.history_candidate_id and not self.execution.get('history_candidate_queried')
+            if (self.authorized and args['major'] and not args['school'] and args['offset'] == 0
+                    and not program and not self.history_candidate_id
+                    and not (self.parent or self).confirmed_candidate_sources()):
+                args['limit'] = min(args['limit'], PLAN_MAJOR_FIRST_PAGE_SIZE)
             if args.pop('near_profile_rank') and basic.get('province_rank') and not anchor:
                 args.update(near_rank=basic['province_rank'], target_year=basic.get('target_year'))
             cache_key = digest([self.state['profile_version'], args])
@@ -623,11 +682,20 @@ class ResearchTools:
             self.check_sources(args['source_ids'], read=True)
             if not args['source_ids'] and not args['missing']:
                 raise ValueError('无来源的报告必须说明资料缺失')
-            if any(self.state['sources'][sid].get('verification') == 'unverified' for sid in args['source_ids']):
-                args['missing'] = list(dict.fromkeys([*args['missing'], '网页摘要的适用年度与正式原文待核实']))
             candidate_sources = {str(self.state['sources'][sid]['candidate_id']): sid
                 for sid in args['source_ids'] if self.state['sources'][sid].get('kind') == 'database'}
-            return self.artifact(role, {**args, 'candidate_sources': candidate_sources})
+            original_count = len(candidate_sources)
+            if plan_admissions_report and original_count > MAX_PLAN_REPORT_CANDIDATES:
+                candidate_sources = self.shortlist_report_candidates(candidate_sources)
+                retained_sources = set(candidate_sources.values())
+                args['source_ids'] = [sid for sid in args['source_ids'] if
+                    sid in retained_sources or self.state['sources'][sid].get('kind') != 'database']
+            if any(self.state['sources'][sid].get('verification') == 'unverified' for sid in args['source_ids']):
+                args['missing'] = list(dict.fromkeys([*args['missing'], '网页摘要的适用年度与正式原文待核实']))
+            report = self.artifact(role, {**args, 'candidate_sources': candidate_sources})
+            if len(candidate_sources) < original_count:
+                report['candidate_count_before_screening'] = original_count
+            return report
         if name == 'stage_plan_rows':
             if not self.authorized:
                 raise ValueError('生成/更新表格未授权')
@@ -654,7 +722,7 @@ class ResearchTools:
             if name == 'validate_plan':
                 return validation
             if not self.authorized:
-                return {'ok': False, 'error': '生成/更新志愿表尚未经用户确认', 'validation': validation}
+                return {'ok': False, 'error': '生成/更新志愿方案尚未经用户确认', 'validation': validation}
             source_ids = list(dict.fromkeys(sid for row in args['rows'] for sid in row['source_ids']))
             review_id, review = self.record_plan_review(validation, target_year=args['target_year'],
                                                         source_ids=source_ids, attempt=args)

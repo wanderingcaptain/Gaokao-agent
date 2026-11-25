@@ -3,6 +3,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 Role = Literal['coordinator', 'major_research', 'admissions', 'planner']
+MAX_PLAN_REPORT_CANDIDATES = 45
 
 class Input(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
@@ -123,10 +124,21 @@ class WaitTasks(Input):
     mode: Literal['any', 'all'] = 'all'
 
 class Report(Input):
-    candidate_ids: list[int] = Field(default_factory=list, max_length=45)
+    candidate_ids: list[int] = Field(default_factory=list, max_length=MAX_PLAN_REPORT_CANDIDATES)
     findings: str = Field(min_length=1, max_length=12000)
     source_ids: list[str] = Field(default_factory=list, max_length=60)
     missing: list[str] = Field(default_factory=list, max_length=30)
+
+class PlanAdmissionsReport(Report):
+    # An overlong proposal is accepted here so the server can shortlist it.
+    candidate_ids: list[int] = Field(default_factory=list)
+
+    @field_validator('candidate_ids', mode='before')
+    @classmethod
+    def deduplicate_candidate_ids(cls, value):
+        if isinstance(value, list) and all(type(cid) is int for cid in value):
+            return list(dict.fromkeys(value))
+        return value
 
 class Row(Input):
     candidate_id: int = Field(ge=1)
@@ -158,6 +170,11 @@ class PlanCandidateName(Input):
     school: str = Field(min_length=1, max_length=100)
     major: str = Field(min_length=1, max_length=80)
     enrollment_type: str = Field(default='', max_length=50)
+
+
+class SubjectPrecheck(Input):
+    majors: list[Annotated[str, Field(min_length=1, max_length=80)]] = Field(min_length=1, max_length=12,
+        description='用户本轮要求报考的全部本科专业名或方向。逐项填写，保留同时提到的其他方向。')
 
 
 class Confirmation(Input):
@@ -215,11 +232,11 @@ SCHEMAS = {'get_profile': Input, 'update_profile': ProfileUpdate, 'list_artifact
     'analyze_historical_risk': Analysis, 'compare_candidates': Comparison, 'validate_plan': Plan,
     'search_sources': Search, 'query_candidates': Query, 'lookup_admission_history': HistoryLookup,
     'analyze_admission_history': HistoryRankAnalysis, 'research_program': ProgramResearch,
-    'read_artifact': Read, 'delegate_task': Delegate, 'wait_tasks': WaitTasks, 'submit_report': Report,
+    'read_artifact': Read, 'delegate_task': Delegate, 'wait_tasks': WaitTasks, 'precheck_major_subjects': SubjectPrecheck, 'submit_report': Report,
     'stage_plan_rows': PlanBatch, 'submit_plan': Plan, 'request_confirmation': Confirmation,
     'propose_memory': Memory}
 PERMISSIONS = {
-    'coordinator': {'delegate_task', 'wait_tasks', 'read_artifact', 'request_confirmation', 'propose_memory',
+    'coordinator': {'precheck_major_subjects', 'delegate_task', 'wait_tasks', 'read_artifact', 'request_confirmation', 'propose_memory',
                     'update_profile', 'search_sources', 'research_program', 'lookup_admission_history', 'analyze_admission_history'},
     'major_research': {'search_sources', 'read_artifact', 'submit_report'},
     'admissions': {'search_sources', 'query_candidates', 'read_artifact', 'submit_report'},
@@ -251,6 +268,7 @@ DESCRIPTIONS = {
     'wait_tasks': '等待指定子任务。any 等任一已有结果，all 等全部。返回完成结果和仍在运行的任务；只等待下一步依赖的任务。',
     'submit_report': '结束本次专业研究，保存结构化结论、实际来源引用和未知项；不能编造来源编号。',
     'submit_plan': '按输入顺序保存测试志愿草稿；校验候选及引用，隔离明确不符合条件者，不代表正式填报资格。',
+    'precheck_major_subjects': '按当前画像预检多个本科专业方向，返回官方案例的科目、缺项和来源。仅适用于广东2027年。',
     'request_confirmation': '用户明确要求制表且画像四项齐全时发出授权卡。明确限定院校专业时，必须传齐 candidate_ids 或 candidate_names；多所院校共用一个专业时逐校传 school 和 major。text 只能简述制表范围。按已有硬约束筛选无需补查，用户明确要求先调查才传 needs_research=true。缺画像先追问。',
     'propose_memory': '引用本轮原话记录明确软偏好并提示；硬约束只创建待用户确认的提案。',
 }
@@ -273,4 +291,4 @@ def scoped_plan_tool(candidate_ids):
     row.pop('source_ids')
     row['candidate_id']['enum'] = [int(cid) for cid in candidate_ids]
     return {'type': 'function', 'function': {'name': 'submit_plan', 'parameters': parameters,
-        'description': '提交首次志愿研究草案。必须传 rows，每个已确认候选各填一行。历史来源和年份由后端补齐。'}}
+        'description': '提交首次志愿方案。必须传 rows，每个已确认候选各填一行。历史来源和年份由后端补齐。'}}

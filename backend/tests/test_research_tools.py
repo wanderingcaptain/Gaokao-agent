@@ -54,6 +54,23 @@ class ResearchToolTests(unittest.IsolatedAsyncioTestCase):
         rt.read_ids, rt.read_source_ids = set(), set()
         return report['artifact_id']
 
+    async def test_plan_major_lookup_caps_first_page_but_allows_focused_followups(self):
+        limits = []
+
+        def query(**kwargs):
+            limits.append(kwargs['limit'])
+            return {'ok': True, 'candidates': []}
+
+        rt = self.runtime(query=query)
+        args = {'major': '计算机', 'limit': 50, 'near_profile_rank': True}
+        await rt.execute('admissions', 'query_candidates', args)
+        rt.authorized = True
+        await rt.execute('admissions', 'query_candidates', args)
+        await rt.execute('admissions', 'query_candidates', {**args, 'limit': 4})
+        await rt.execute('admissions', 'query_candidates', {**args, 'offset': 8})
+        await rt.execute('admissions', 'query_candidates', {**args, 'school': '测试大学'})
+        self.assertEqual(limits, [50, 8, 4, 50, 50])
+
     async def test_all_declared_tools_have_success_paths(self):
         rt = self.runtime()
         exercised = set()
@@ -99,8 +116,53 @@ class ResearchToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rt.state['plans'], [])
         await call('planner', 'stage_plan_rows', {'rows': plan(1, 2)['rows']})
         await call('planner', 'submit_plan', {'strategy': '按兴趣比较'})
+        original = rt.state['profile']
+        rt.state['profile'] = {'basic_info': {'province': '广东', 'target_year': 2027, 'subject_type': '历史类'}}
+        await call('coordinator', 'precheck_major_subjects', {'majors': ['计算机相关']})
+        rt.state['profile'] = original
         await call('coordinator', 'research_program', {'school': '测试大学', 'major': '专业1'})
         self.assertEqual(exercised, set(SCHEMAS))
+
+    async def test_subject_precheck_checks_each_major_and_preserves_other_options(self):
+        rt = self.runtime()
+        basic = rt.state['profile']['basic_info']
+        basic.update(province='广东', target_year=2027, subject_type='物理类', selected_subjects=['物理','生物','地理'])
+        async def check(*majors):
+            return await rt.execute('coordinator', 'precheck_major_subjects', {'majors': list(majors)})
+
+        result = await check('临床医学', '电子信息工程', '测绘工程', '思想政治教育')
+        self.assertTrue(result['pause_planning'])
+        self.assertEqual([item['missing'] for item in result['checks']], [['化学'], ['化学'], ['化学'], ['政治']])
+        result = await check('建筑学', '临床医学', '中医学', '护理学', '法学')
+        self.assertFalse(result['pause_planning'])
+        self.assertEqual([item['status'] for item in result['checks']], [
+            'example_subjects_match', 'example_conflict', 'needs_catalogue', 'example_conflict', 'needs_catalogue'])
+        self.assertFalse((await check('护理学'))['pause_planning'])
+
+        basic.update(subject_type='历史类', selected_subjects=[])
+        result = await check('临床医学')
+        self.assertEqual(result['checks'][0]['missing'], ['物理'])
+        self.assertEqual(result['checks'][0]['unknown'], ['化学'])
+        self.assertFalse((await check('思想政治教育'))['pause_planning'])
+        for field, value in [('province', '湖南'), ('target_year', 2026)]:
+            with patch.dict(basic, {field: value}):
+                self.assertFalse(rt.can_precheck_major_subjects())
+        rt.history_candidate_id = 1
+        self.assertFalse(rt.can_precheck_major_subjects())
+
+    async def test_nursing_preview_allows_coordinator_to_continue(self):
+        majors = ['临床医学', '护理学']
+        rt = self.runtime([('precheck_major_subjects', {'majors': majors}),
+                           '护理学还要按院校核对，可以继续了解。'])
+        rt.state['profile']['basic_info'].update(
+            subject_type='历史类', selected_subjects=['历史', '政治', '地理'])
+        reply = await rt.run('预检本科临床医学或护理学的选科。')
+        self.assertEqual(reply['status'], 'completed')
+        self.assertEqual(len(rt.client.requests), 2)
+        result = next(json.loads(m['content']) for m in rt.client.requests[1]['messages'] if m['role'] == 'tool')
+        self.assertEqual([item['major'] for item in result['checks']], majors)
+        self.assertFalse(result['pause_planning'])
+        self.assertEqual(rt.state['pending'], {})
 
     def test_course_claim_requires_specific_content(self):
         for text in ('课程为学生提供丰富的实践机会。', '课程包括：以实际通知为准。', '开设本专业。', '课程详情见附件。'):
@@ -401,7 +463,7 @@ class ResearchToolTests(unittest.IsolatedAsyncioTestCase):
                                                    ('request_confirmation', {'text': '不该执行'})])]
         messages = []
         self.assertEqual(await rt.tools('coordinator', NS(tool_calls=calls), messages), 'end')
-        self.assertEqual([item['text'] for item in rt.state['pending'].values()], ['生成志愿表？'])
+        self.assertEqual([item['text'] for item in rt.state['pending'].values()], ['生成志愿方案？'])
         self.assertEqual([m['tool_call_id'] for m in messages], ['0', '1'])
         self.assertFalse(json.loads(messages[1]['content'])['ok'])
 

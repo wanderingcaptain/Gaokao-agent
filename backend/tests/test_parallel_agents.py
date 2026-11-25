@@ -59,6 +59,99 @@ class ParallelAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['provider_error'], 'quota')
         self.assertEqual(calls, before)
 
+    async def test_authorized_background_report_handoff(self):
+        for outcome in ('saved', 'oversized', 'no_candidates', 'rejected'):
+            with self.subTest(outcome=outcome):
+                await self.check_background_handoff(outcome)
+
+    async def check_background_handoff(self, outcome):
+        state = new_state()
+        state['profile'] = plan_profile()
+        state['pending']['approval'] = {'kind': 'plan', 'profile_version': 1, 'user_request': '只查计算机并制表'}
+        steps = ['coordinator']
+        optional_started = asyncio.Event()
+        main_returned = asyncio.Event()
+        candidates = [] if outcome == 'no_candidates' else [candidate()]
+        if outcome == 'oversized':
+            candidates = [
+                {**candidate(), 'candidate_id': index + 1, 'source_id': f'db{index + 1}',
+                 'major_name': f'计算机专业{index // 20}',
+                 'admission_history': [{'year': 2025, 'min_rank': (20000, 17500, 24000)[index % 3]}]}
+                for index in range(100)
+            ]
+
+        async def create(**kwargs):
+            names = {tool['function']['name'] for tool in kwargs['tools']}
+            if 'delegate_task' in names:
+                if steps == ['coordinator']:
+                    steps.append('started')
+                    # The unrelated branch exercises the early-text fallback path.
+                    return response(
+                        ('major', 'delegate_task', {'agent': 'major_research', 'goal': '课程可后补', 'background': True}),
+                        ('admissions', 'delegate_task', {'agent': 'admissions', 'goal': '查录取', 'background': True}),
+                    )
+                await optional_started.wait()
+                main_returned.set()
+                return response(text='调查已开始。')
+            if 'query_candidates' in names:
+                await main_returned.wait()
+                if 'admissions_query' not in steps:
+                    steps.append('admissions_query')
+                    if outcome == 'oversized':
+                        return response(*[(f'query{i}', 'query_candidates', {
+                            'major': f'计算机专业{i}', 'limit': 20}) for i in range(5)])
+                    return response(('query', 'query_candidates', {'major': '计算机'}))
+                args = {'findings': '本轮招生报告'}
+                if outcome == 'no_candidates':
+                    args['missing'] = ['没有候选']
+                else:
+                    args['candidate_ids'] = [c['candidate_id'] for c in candidates]
+                    if outcome == 'oversized':
+                        args['candidate_ids'].append(1)
+                steps.append('admissions_report')
+                return response(('report', 'submit_report', args))
+            if 'submit_plan' in names:
+                self.assertIn('admissions_report', steps)
+                if 'planner' in steps:
+                    return response(('request_repair', 'submit_report', {'findings': '审核后需补查', 'missing': ['证据']}))
+                self.assertIn('admissions_report', kwargs['messages'][-1]['content'])
+                if outcome == 'oversized':
+                    report = json.loads(kwargs['messages'][-1]['content'])['admissions_report']
+                    self.assertEqual(len(report['candidates']), 45)
+                    self.assertEqual(len(report['source_ids']), 45)
+                    self.assertEqual({(c['major_name'], c['reference_rank']) for c in report['candidates']},
+                                     {(f'计算机专业{i}', rank) for i in range(5) for rank in (17500, 20000, 24000)})
+                steps.append('planner')
+                sources = ['fabricated'] if outcome == 'rejected' else ['db1']
+                return response(('save', 'submit_plan', {'strategy': '按历史位次', 'rows': [{
+                    'candidate_id': 1, 'reason': '参考历史', 'tradeoffs': '资格待核实', 'source_ids': sources}]}))
+            optional_started.set()
+            await asyncio.Future()
+
+        def query(**kwargs):
+            matches = [c for c in candidates if kwargs['major'] in c['major_name']]
+            return {'ok': True, 'candidates': matches, 'total': len(matches), 'province': kwargs['province']}
+
+        runtime = MultiAgentRuntime(state, client=NS(chat=NS(completions=NS(create=create))),
+                                    settings=SETTINGS, query=query)
+        reply = await asyncio.wait_for(runtime.run('确认按计算机范围制表', ['approval']), timeout=4)
+        tasks = list(state['subtasks'].values())
+        self.assertEqual(next(task for task in tasks if task['agent'] == 'admissions')['status'], 'completed')
+        self.assertEqual(next(task for task in tasks if task['agent'] == 'major_research')['status'], 'cancelled')
+        self.assertEqual(sum(task['agent'] == 'planner' for task in tasks), int(outcome != 'no_candidates'))
+        if outcome in {'saved', 'oversized'}:
+            self.assertEqual(reply['status'], 'completed')
+            self.assertEqual(state['plans'], [reply['artifact_id']])
+        else:
+            self.assertEqual(reply['status'], 'insufficient_data')
+            self.assertEqual(state['plans'], [])
+            if outcome == 'rejected':
+                self.assertIn('引用了不存在的来源', reply['text'])
+                self.assertTrue(state['artifacts'][reply['review_id']]['blocking'])
+            else:
+                self.assertIn('没有返回匹配候选', reply['text'])
+                self.assertIn('广东、物理类、计算机', reply['text'])
+
     async def test_fast_report_can_start_planning_before_optional_report(self):
         for need_major in (False, True):
             with self.subTest(need_major=need_major):

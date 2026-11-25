@@ -1,0 +1,157 @@
+{
+  "mode": "live",
+  "passed": 2,
+  "total": 3,
+  "results": [
+    {
+      "case_id": "E21",
+      "mode": "live",
+      "passed": true,
+      "checks": {
+        "single_precheck": true,
+        "sourced_explanation": true,
+        "no_draft_or_confirmation": true,
+        "expected_status": true
+      },
+      "status": "insufficient_data",
+      "provider_error": null,
+      "input_text": "我只想学计算机相关的专业，给我生成适合我的志愿表",
+      "model": "kimi-k3.1-pro",
+      "duration_seconds": 9.722,
+      "model_calls": 1,
+      "tool_calls": 1,
+      "tokens": 5806,
+      "reply": "按你的广东 2027 年历史类画像，先核对普通本科的选科条件。\n\n- **计算机相关**。汕头大学的计算机科学与技术在已公布的选科资料中要求物理、化学。按当前画像缺少物理、化学。[院校选科来源](https://info.stu.edu.cn/info/1239/3294.htm)\n\n这些样例用于提示选科门槛。具体院校专业和招生计划以当年正式目录为准。[广东省教育考试院选科查询](https://www.eeagd.edu.cn/xkcx2027/)\n\n如果你希望继续，可以指定学校核查是否有符合当前选科的招生专业，或说明是否接受其他方向。",
+      "profile": {
+        "basic_info": {
+          "province": "广东",
+          "subject_type": "历史类",
+          "province_rank": 10000,
+          "target_year": 2027,
+          "selected_subjects": [
+            "历史",
+            "政治",
+            "地理"
+          ]
+        },
+        "constraints": {
+          "excluded_cities": [
+            "深圳"
+          ],
+          "annual_budget_max": 30000,
+          "accept_sino_foreign": false
+        }
+      },
+      "tools": [
+        {
+          "role": "coordinator",
+          "name": "precheck_major_subjects",
+          "ok": true
+        }
+      ],
+      "tool_errors": [],
+      "reports": [],
+      "plans": []
+    },
+    {
+      "case_id": "E22",
+      "mode": "live",
+      "passed": true,
+      "checks": {
+        "single_precheck": true,
+        "sourced_explanation": true,
+        "no_draft_or_confirmation": true,
+        "expected_status": true
+      },
+      "status": "insufficient_data",
+      "provider_error": null,
+      "input_text": "确认：我只想学计算机相关的专业，给我生成适合我的志愿表",
+      "model": "kimi-k3.1-pro",
+      "duration_seconds": 11.087,
+      "model_calls": 1,
+      "tool_calls": 1,
+      "tokens": 4509,
+      "reply": "按你的广东 2027 年历史类画像，先核对普通本科的选科条件。\n\n- **计算机相关**。汕头大学的计算机科学与技术在已公布的选科资料中要求物理、化学。按当前画像缺少物理、化学。[院校选科来源](https://info.stu.edu.cn/info/1239/3294.htm)\n\n这些样例用于提示选科门槛。具体院校专业和招生计划以当年正式目录为准。[广东省教育考试院选科查询](https://www.eeagd.edu.cn/xkcx2027/)\n\n如果你希望继续，可以指定学校核查是否有符合当前选科的招生专业，或说明是否接受其他方向。",
+      "profile": {
+        "basic_info": {
+          "province": "广东",
+          "subject_type": "历史类",
+          "province_rank": 10000,
+          "target_year": 2027,
+          "selected_subjects": [
+            "历史",
+            "政治",
+            "地理"
+          ]
+        },
+        "constraints": {
+          "excluded_cities": [
+            "深圳"
+          ],
+          "annual_budget_max": 30000,
+          "accept_sino_foreign": false
+        }
+      },
+      "tools": [
+        {
+          "role": "coordinator",
+          "name": "precheck_major_subjects",
+          "ok": true
+        }
+      ],
+      "tool_errors": [],
+      "reports": [],
+      "plans": []
+    },
+    {
+      "case_id": "E23",
+      "mode": "live",
+      "passed": false,
+      "checks": {
+        "single_precheck": false,
+        "sourced_explanation": false,
+        "no_draft_or_confirmation": true,
+        "expected_status": false,
+        "successful_provider": false
+      },
+      "status": "failed",
+      "provider_error": "quota",
+      "input_text": "我只考虑临床医学、口腔医学和电子信息工程，按我的选科做一份本科志愿表。",
+      "model": "kimi-k3.1-pro",
+      "duration_seconds": 0.169,
+      "model_calls": 1,
+      "tool_calls": 0,
+      "tokens": null,
+      "reply": "模型服务额度不足。额度恢复后可以继续研究。",
+      "profile": {
+        "basic_info": {
+          "province": "广东",
+          "subject_type": "物理类",
+          "province_rank": 20000,
+          "target_year": 2027,
+          "selected_subjects": [
+            "物理",
+            "生物",
+            "地理"
+          ]
+        },
+        "constraints": {
+          "excluded_cities": [
+            "深圳"
+          ],
+          "annual_budget_max": 30000,
+          "accept_sino_foreign": false
+        }
+      },
+      "tools": [],
+      "tool_errors": [],
+      "reports": [],
+      "plans": []
+    }
+  ],
+  "not_run": [
+    "E24",
+    "E25"
+  ],
+  "passed_basis": "自动断言，人工复核另记"
+}

@@ -524,6 +524,9 @@ th { background: var(--rail); }
   #messages { max-height: 270px; }
 }
 
+.plan-result { width: 100%; min-width: 0; }
+.plan-result .table-scroll { margin-block: 10px; }
+.plan-result table { min-width: 640px; }
 .document-link { display: inline-block; font-weight: 600; text-underline-offset: 4px; }
 .inline-report {
   margin: 10px 0;

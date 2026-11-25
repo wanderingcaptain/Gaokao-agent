@@ -230,21 +230,45 @@ class RuntimeTests(unittest.TestCase):
         state = new_state()
         state['profile'] = plan_profile()
         state['pending']['ok'] = {'kind': 'plan', 'profile_version': 1}
-        def report():
-            return next(a for a in state['artifacts'] if state['artifacts'][a]['role'] == 'admissions')
         script = [
             ('delegate_task', {'agent': 'admissions', 'goal': '查历史'}),
             ('query_candidates', {}),
             ('submit_report', {'findings': '有历史依据', 'candidate_ids': [1]}),
             '调查已结束。',
-            lambda: ('delegate_task', {'agent': 'planner', 'goal': '生成草案', 'artifact_ids': [report()]}),
-            lambda: ('read_artifact', {'artifact_id': report()}),
             ('submit_plan', {'strategy': '按历史位次', 'rows': [
                 {'candidate_id': 1, 'reason': '有历史资料', 'tradeoffs': '费用待核实'}]})]
         runtime = self.runtime(state, script, query=lambda **_: {'ok': True, 'candidates': [candidate()]})
         result = asyncio.run(runtime.run('确认制表', ['ok']))
         self.assertEqual(result['artifact_id'], state['plans'][0])
-        self.assertTrue(runtime.execution['plan_handoff_reminded'])
+        self.assertEqual(runtime.delegation['call_id'], 'automatic_plan')
+        self.assertEqual(len([item for item in state['subtasks'].values() if item['agent'] == 'planner']), 1)
+
+    def test_draft_request_only_shows_confirmation_before_research(self):
+        state = new_state()
+        state['profile'] = plan_profile()
+        runtime = self.runtime(state, [
+            ('delegate_task', {'agent': 'admissions', 'goal': '先查候选并拟表'}),
+            '| 院校 | 推荐候选 |\n| --- | --- |\n| 测试大学 | 计算机 |',
+            ('request_confirmation', {'text': '按原范围重新生成计算机方向志愿草案？'}),
+        ])
+        events = []
+        runtime.reply_event = lambda kind, payload: events.append((kind, payload))
+        runtime.stream_replies = True
+        result = asyncio.run(runtime.run('重新生成志愿草案'))
+        self.assertEqual(result['status'], 'waiting')
+        self.assertEqual(state['artifacts'], {})
+        self.assertEqual(state.get('subtasks', {}), {})
+        self.assertEqual(state['plans'], [])
+        self.assertFalse(state['trace'][0]['ok'])
+        self.assertNotIn('推荐候选', state['conversation'][-1]['content'])
+        self.assertEqual(events, [])
+        for request in runtime.client.requests:
+            self.assertNotIn('delegate_task', {tool['function']['name'] for tool in request['tools']})
+            self.assertFalse(request.get('stream'))
+
+        for text in ('查一下专业历史，不生成志愿表', '怎么生成志愿表？'):
+            runtime.user_text = text
+            self.assertFalse(runtime.preparing_plan_confirmation())
 
     def test_confirmation_not_model_grant(self):
         state = new_state()
@@ -257,13 +281,13 @@ class RuntimeTests(unittest.TestCase):
         self.assertFalse(state['trace'][0]['ok'])
         self.assertEqual(len(state['artifacts']), 0)
         followup = self.runtime(state, [('request_confirmation', {'text': '重复确认'}), '收到确认。'])
-        asyncio.run(followup.run('确认：是否生成计算机类志愿表？', [reply['confirmation_id']]))
+        asyncio.run(followup.run('确认：是否生成计算机类志愿方案？', [reply['confirmation_id']]))
         self.assertTrue(followup.authorized)
         self.assertNotIn(reply['confirmation_id'], state['pending'])
         context = followup.client.requests[0]['messages']
-        self.assertIn('本轮志愿表操作已获得用户确认', context[0]['content'])
+        self.assertIn('本轮志愿方案操作已获得用户确认', context[0]['content'])
         self.assertEqual(json.loads(context[1]['content'])['approved_plan'],
-                         [{'scope': '是否生成计算机类志愿表？', 'user_request': '请生成计算机类志愿表'}])
+                         [{'scope': '是否生成计算机类志愿方案？', 'user_request': '请生成计算机类志愿表'}])
         exposed = {tool['function']['name'] for tool in followup.client.requests[0]['tools']}
         self.assertFalse({'request_confirmation', 'propose_memory'} & exposed)
         self.assertFalse(state['trace'][-1]['ok'])

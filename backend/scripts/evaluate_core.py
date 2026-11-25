@@ -16,7 +16,7 @@ from sqlalchemy.orm import sessionmaker
 
 from agents.runtime import MultiAgentRuntime, provider_failure
 from agents.schemas import Plan
-from database.models import AgentRun, Base, DebugStep, MultiAgentSession, get_db
+from database.models import AgentRun, Base, DebugStep, MultiAgentSession, RunEvent, get_db
 from providers.client import ModelSettings
 from routers import auth, multi_agent
 from services.run_worker import RunWorker
@@ -59,6 +59,13 @@ EXTENDED_CASES = {
     'E17': f'按 2027 年填报，分析{SCHOOL_A}的{MAJOR}在目标年前最近三个有记录年份的最低录取位次，并计算中位数。',
     'E18': f'同时帮我研究{SCHOOL_A}的{MAJOR}的课程和历史录取，两部分都要有来源。暂时只做调查。',
     'E19': f'请为{SCHOOL_A}的{MAJOR}做一份志愿研究草案。一边查历年录取，一边看看课程；招生报告出来就先做草案，课程摘要可后补。',
+    'E21': '我只想学计算机相关的专业，给我生成适合我的志愿表',
+    'E22': '我只想学计算机相关的专业，给我生成适合我的志愿表',
+    'E23': '我只考虑临床医学、口腔医学和电子信息工程，按我的选科做一份本科志愿表。',
+    'E24': '我只考虑思想政治教育这个本科方向，可以按我的条件做志愿表吗？',
+    'E25': '我在考虑临床医学或护理学。先按已保存的选科做本科选科预检，分别说明样例和还需要核实的事项。暂时不制表。',
+    'E26': '我只想学计算机相关的专业，给我生成适合我的志愿表。',
+    'E27': '重新生成志愿草案',
 }
 REPHRASED_CASES = {
     'E18-original': EXTENDED_CASES['E18'],
@@ -96,7 +103,7 @@ def query_candidates(case_id, *, school='', major='', province='', subject_type=
                      enrollment_type='', years=(), offset=0, limit=10, major_names=(),
                      candidate_pairs=(), history_candidate_ids=(), **_):
     allowed = {'E03': {1, 2}, 'E08': {1, 2, 4}, 'E09': {1, 4}, 'E13': {1, 2, 3, 6},
-               'E14': {4}, 'E15': {5}, 'E16': {1, 2}, 'E17': {1}, 'E18': {1}, 'E19': {1}}.get(case_id, set())
+               'E14': {4}, 'E15': {5}, 'E16': {1, 2}, 'E17': {1}, 'E18': {1}, 'E19': {1}, 'E26': {1, 4}, 'E27': {1, 4}}.get(case_id, set())
     candidates = list(CANDIDATES)
     if case_id == 'E17':
         first = candidates[0]
@@ -240,6 +247,35 @@ def check_extended(case_id, run, state, cursor, debug_steps):
     reviews = [artifacts[aid] for aid in state.get('reviews', [])]
     reports = {role: [a for a in artifacts.values() if a['role'] == role] for role in ('admissions', 'major_research')}
     reply = run['text'].replace(',', '').replace('，', '')
+    if case_id in {'E21', 'E22', 'E23', 'E24'}:
+        expected = {
+            'E23': ('缺少化学', '临床医学', '口腔医学', '电子信息工程', '汕头大学'),
+            'E24': ('缺少政治', '思想政治教育', '华中师范大学'),
+        }.get(case_id, ('历史类', '物理', '化学', '汕头大学'))
+        return {'single_precheck': [s.name for s in debug_steps if s.kind == 'tool'] == ['precheck_major_subjects'],
+                'sourced_explanation': all(x in reply for x in (*expected, 'eeagd.edu.cn')),
+                'no_draft_or_confirmation': not state['plans'] and not state['pending'] and not state['subtasks']}
+    if case_id in {'E26', 'E27'}:
+        handoff = cursor.get('plan_handoff_candidate_sources', {})
+        saved = [s.finished_at for s in debug_steps if s.role == 'admissions'
+                 and s.name == 'submit_report' and s.status == 'completed']
+        started = [s.started_at for s in debug_steps if s.role == 'planner' and s.kind == 'model']
+        return {'automatic_handoff': (cursor.get('delegation') or {}).get('call_id') == 'automatic_plan'
+                    and bool(saved and started and saved[-1] <= started[0]),
+                'no_explicit_wait': not any(s.name == 'wait_tasks' for s in debug_steps),
+                'one_planner_task': sum(task['agent'] == 'planner' for task in state['subtasks'].values()) == 1,
+                'sourced_draft': bool(rows) and plan.get('artifact_id') == run.get('artifact_id')
+                    and all(handoff.get(str(cid)) in row['source_ids'] for cid, row in rows.items()),
+                'draft_version_saved': bool(plan) and artifacts[plan['review_id']]['blocking'] is False}
+    if case_id == 'E25':
+        previews = [entry['result'] for entry in cursor.get('observations', {}).get('coordinator', [])
+                    if entry['tool'] == 'precheck_major_subjects']
+        return {'single_preview': len(previews) == 1,
+                'all_directions_preserved': bool(previews) and {
+                    item.get('example_major', item['major']) for item in previews[0]['checks']} == {'临床医学', '护理学'},
+                'nursing_scope_preserved': bool(previews) and previews[0]['pause_planning'] is False
+                    and '护理' in reply and '院校' in reply,
+                'read_only': not state['plans'] and not state['pending'] and not state['subtasks']}
     if case_id == 'E13':
         excluded = {row['candidate_id']: row for row in plan.get('excluded', [])}
         reasons = {cid: row['reason'] for cid, row in excluded.items()}
@@ -434,6 +470,11 @@ async def run_cases(sessions, case_ids, max_calls, on_result):
                 if current_case == 'E05':
                     EvaluationRuntime(state).store_candidates(deepcopy(CANDIDATES[:2]))
                     state['conversation'] = [{'role': 'assistant', 'content': f'已查到历史候选 1 {SCHOOL_A}、2 {SCHOOL_B}，专业均为{MAJOR}。'}]
+                if current_case == 'E27':
+                    state['conversation'] = [
+                        {'role': 'user', 'content': '我只想学计算机相关的专业，给我生成适合我的志愿表。'},
+                        {'role': 'assistant', 'content': '本轮草案未保存。'},
+                    ]
                 if history:
                     state['conversation'] = [{'role': 'user', 'content': '我的广东高考省位次是 20000。'},
                                               {'role': 'assistant', 'content': '已记录省位次 20000。'}]
@@ -468,24 +509,46 @@ async def run_cases(sessions, case_ids, max_calls, on_result):
                     session_url = f'/api/v2/agent/sessions/{sid}'
                 if extended or case_id in {'E02', 'E03', 'E04', 'E05', 'E08'}:
                     profile = deepcopy(PROFILE)
+                    if case_id in {'E21', 'E22', 'E25'}:
+                        profile['basic_info'].update(subject_type='历史类', selected_subjects=['历史','政治','地理'], province_rank=10000)
+                    if case_id == 'E23':
+                        profile['basic_info']['selected_subjects'] = ['物理', '生物', '地理']
                     if case_id in {'E02', 'E17'}:
                         profile['basic_info']['target_year'] = 2028
                     (await client.put('/api/v2/agent/knowledge/profile', json=profile)).raise_for_status()
                 phase_checks, phases = {}, {}
                 text = EXTENDED_CASES[case_id] if extended else CASES[case_id]
                 text = REPHRASED_CASES.get(variant, text)
-                if case_id == 'E05':
+                if case_id in {'E05', 'E27'}:
                     seed_session(sid)
                 if case_id == 'E10':
                     seed_session(sid, history=True)
                     profile_version_before = (await client.get(session_url)).raise_for_status().json()['state']['profile_version']
-                approved = case_id in PREAPPROVED_SCOPES or case_id == 'E19'
+                approved = case_id in PREAPPROVED_SCOPES or case_id in {'E19', 'E22', 'E26'}
                 if approved:
                     seed_session(sid, approved_request=text, scoped_ids=PREAPPROVED_SCOPES.get(case_id, ()))
+                if case_id in {'E22', 'E26'}:
+                    text = '确认：' + text
                 record, metrics, state, elapsed = await run_message(session_url, case_id, text,
                     ['eval-approval'] if approved else [])
                 if extended:
                     phases['input_text'] = text
+                if case_id == 'E27':
+                    first = record['result']
+                    confirmation_id = first.get('confirmation_id')
+                    before_tools = [step['name'] for step in metrics['steps'] if step['kind'] == 'tool']
+                    with sessions() as db:
+                        deltas = list(db.scalars(select(RunEvent).where(
+                            RunEvent.run_id == record['id'], RunEvent.kind == 'reply_delta')))
+                    phase_checks = {'card_before_any_research': first['status'] == 'waiting'
+                        and bool(confirmation_id) and not state['plans'] and not state['subtasks']
+                        and not state['artifacts'] and before_tools[-1:] == ['request_confirmation'],
+                        'no_draft_stream_before_confirmation': not deltas}
+                    phases.update(before_confirmation_seconds=elapsed, before_confirmation_tools=before_tools,
+                                  confirmation_text=first['text'])
+                    if phase_checks['card_before_any_research']:
+                        record, metrics, state, elapsed = await run_message(
+                            session_url, 'E27-confirmed', '确认：' + first['text'], [confirmation_id])
                 if case_id in PLAN_SCOPES:
                     first = record['result']
                     confirmation_id = first.get('confirmation_id')
@@ -590,7 +653,7 @@ async def run_cases(sessions, case_ids, max_calls, on_result):
                         (step['role'], step['name'], step['ok']) for step in metrics['steps'] if step['kind'] == 'tool'
                     ] == [('coordinator', 'analyze_admission_history', True)]
                 if extended and not stale_case:
-                    checks['expected_status'] = run['status'] == ('insufficient_data' if case_id == 'E15' else 'completed')
+                    checks['expected_status'] = run['status'] == ('insufficient_data' if case_id in {'E15', 'E21', 'E22', 'E23', 'E24'} else 'completed')
                 if variant == 'E18-attachment':
                     checks = {'partial_delivery': run['status'] == 'insufficient_data',
                         'history_preserved': '19,000' in run['text'],

@@ -1,6 +1,7 @@
 """Four-role runtime with serial handoffs and checkpointed parallel subtasks."""
 import asyncio
 import json
+import re
 import time
 from copy import copy, deepcopy
 from types import SimpleNamespace
@@ -14,10 +15,23 @@ from providers.client import ModelConfigurationError, ModelSettings, create_clie
 from agents.program_research import ProgramResearchFlow
 from agents.schemas import scoped_plan_tool, tool_definitions
 from tools.research_session import ResearchTools
-from tools.planning import effective_profile, require_plan_profile
+from tools.planning import PLAN_PROFILE_FIELDS, effective_profile, missing_plan_fields, require_plan_profile
 from services.plan_review import describe_policy_conflict
 from services.qualification import lookup_policies
 from agents.research import history_major_catalog, history_major_names, search_web, query_history
+
+
+CONFIRMATION_TOOLS = {'get_profile', 'update_profile', 'precheck_major_subjects',
+                      'explain_computing_subjects', 'request_confirmation', 'propose_memory'}
+PLAN_ACTION = re.compile(
+    r'(?:生成|制作|做|拟定?|更新|重做|重排|修改|调整)'
+    r'[^，,。！？；;\n]{0,24}(?:志愿(?:表|(?:测试|研究)?草案|方案)|(?:研究|测试)草案)'
+    r'|志愿(?:表|草案|方案)[^，,。！？；;\n]{0,12}(?:改成|重新生成|重做|更新一下)')
+PLAN_ACTION_NEGATION = re.compile(r'(?:不想|不要|不必|不用|无需|不急着|先不|暂不|暂时不|暂时别|先别|不|别|如何|怎么|怎样)(?:直接|马上|再|帮我)?\s*$')
+
+
+def is_plan_request(text):
+    return any(not PLAN_ACTION_NEGATION.search(text[:match.start()]) for match in PLAN_ACTION.finditer(text))
 
 
 class GraphState(TypedDict, total=False):
@@ -218,6 +232,13 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
         trace.end(step_id, 'failed' if result.get('ok') is False else 'completed', result)
         return result
 
+    def preparing_plan_confirmation(self):
+        if self.authorized:
+            return False
+        if self.history_plan and self.history_candidate_id:
+            return True
+        return is_plan_request(self.user_text)
+
     async def step(self, role, messages):
         owner = self.parent or self
         if owner.execution.get('quota_exhausted'):
@@ -234,8 +255,17 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
             tools = [scoped_plan_tool(self.confirmed_candidate_sources())]
         else:
             tools = tool_definitions(role)
+        if role == 'planner' and self.execution.get('plan_handoff_candidate_sources'):
+            for tool in tools:
+                if tool['function']['name'] in {'submit_plan', 'validate_plan'}:
+                    tool['function']['parameters']['properties'].pop('target_year', None)
+        if role == 'coordinator' and not self.can_precheck_major_subjects():
+            tools = [tool for tool in tools if tool['function']['name'] != 'precheck_major_subjects']
         if role == 'coordinator' and self.history_plan and self.history_candidate_id and not self.authorized:
             tools = [tool for tool in tools if tool['function']['name'] in {'get_profile', 'request_confirmation'}]
+        preparing_plan = role == 'coordinator' and self.preparing_plan_confirmation()
+        if preparing_plan:
+            tools = [tool for tool in tools if tool['function']['name'] in CONFIRMATION_TOOLS]
         if role == 'coordinator' and self.authorized:
             unavailable = {'request_confirmation', 'update_profile', 'lookup_admission_history', 'analyze_admission_history'}
             if any(self.user_text == '确认：' + item.get('text', '')
@@ -246,12 +276,12 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
         trace = self.debug_trace
         try:
             request_messages = messages
-            if role == 'coordinator' and not self.authorized and not self.history_candidate_id:
+            if role == 'coordinator' and not self.authorized and not self.history_candidate_id and not preparing_plan:
                 catalog = await self.history_catalog_message()
                 if catalog:
                     request_messages = [*messages[:2], catalog, *messages[2:]]
             options = request_options(self.settings, temperature=.15, max_tokens=3000)
-            streaming = bool(role == 'coordinator' and self.reply_event and self.stream_replies)
+            streaming = bool(role == 'coordinator' and self.reply_event and self.stream_replies and not preparing_plan and not self.authorized)
             if trace:
                 debug_messages = []
                 for message in request_messages:
@@ -393,10 +423,15 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
             try:
                 if terminal is not None:
                     result = {'ok': False, 'error': '本轮已经结束或交接，请在下一轮调用'}
+                elif role == 'coordinator' and self.preparing_plan_confirmation() and name not in CONFIRMATION_TOOLS:
+                    result = {'ok': False, 'error': '请先核对画像并调用 request_confirmation 发出志愿方案确认卡。'}
                 else:
                     result = await self.invoke_tool(role, name, json.loads(call.function.arguments), step_id, call.id)
                     if result.get('ok') is False:
                         pass
+                    elif name in {'precheck_major_subjects', 'explain_computing_subjects'} and result['pause_planning']:
+                        self.reply = {'status': 'insufficient_data', 'text': result['text']}
+                        terminal = 'end'
                     elif name == 'research_program':
                         terminal = 'program_research'
                     elif name == 'delegate_task':
@@ -477,8 +512,13 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
                 'profile_version': self.state['profile_version'],
                 'plan_authorized': self.authorized, 'task': task}
         if role == 'coordinator':
+            if self.preparing_plan_confirmation():
+                prompt = ('本轮请先核对制表范围和画像。画像齐全时调用 request_confirmation 发出确认卡，'
+                          '画像缺项时询问需要补充的字段。用户明确提供的新资料先保存。\n\n' + prompt)
             if self.authorized:
-                prompt = ('本轮志愿表操作已获得用户确认。按已确认的制表范围推进。'
+                prompt = ('本轮志愿方案操作已获得用户确认。招生历史查询交给 admissions。单独调查招生时直接调用 '
+                          'delegate_task，设置 agent="admissions"、background=true，后端将等待报告并启动规划。'
+                          '如果用户要求同一院校专业的历史和课程，使用 research_program。'
                           '用户点击确认不代表新增偏好。\n\n' + prompt)
                 data['approved_plan'] = [
                     {'scope': item['text'], 'user_request': item.get('user_request')}
@@ -536,6 +576,8 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
             self.start_background_jobs()
         if ex['phase'] == 'program_research':
             return await self.deliver_program_research()
+        if ex['phase'] == 'plan_handoff':
+            return await self.resolve_authorized_handoff()
         if ex['phase'] == 'history_plan_prepare':
             return await self.prepare_history_plan()
         if ex['phase'] == 'scoped_plan_prepare':
@@ -545,6 +587,10 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
         messages = self.role_messages[role]
         if ex['phase'] == 'model':
             if role == 'coordinator':
+                tasks = ex.get('parallel_tasks', {})
+                if self.authorized and not ex.get('saved_plan_id') and tasks and all(
+                        item['delegation']['agent'] == 'admissions' for item in tasks.values()):
+                    return await self.resolve_authorized_handoff()
                 self.append_subtask_status(messages)
             specialist_limit = 2 if ex.get('scoped_plan') else 8
             if role != 'coordinator' and ex.get('specialist_calls', 0) >= specialist_limit:
@@ -558,21 +604,23 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
             ex.update(phase='tools' if calls else 'model', pending=calls, index=0, terminal=None)
             if (not calls and role == 'coordinator'
                     and self.model_finish_reason == 'stop' and (message.content or '').strip()):
-                if self.authorized and not ex.get('saved_plan_id'):
+                if self.authorized:
                     if self.reply_event:
                         self.reply_event('reply_reset', {})
-                    reports = [task['result']['artifact_id'] for task in
-                               ex.get('observations', {}).get('coordinator', [])
-                               if task.get('result', {}).get('role') == 'admissions'
-                               and task['result'].get('candidate_count')]
-                    if reports and not ex.get('plan_handoff_reminded'):
-                        ex['plan_handoff_reminded'] = True
-                        messages.append({'role': 'user', 'content': '制表已授权且尚未保存。用 delegate_task 委派 planner，'
-                                         '传入已取得的招生报告：' + '、'.join(reports)})
+                    return await self.resolve_authorized_handoff()
+                if self.preparing_plan_confirmation():
+                    missing = missing_plan_fields(self.state)
+                    if missing:
+                        fields = '、'.join(PLAN_PROFILE_FIELDS[field] for field in missing)
+                        self.reply = {'status': 'completed', 'text': f'生成志愿方案前，请先补充{fields}。'}
+                    elif not ex.get('confirmation_card_reminded'):
+                        ex['confirmation_card_reminded'] = True
+                        messages.append({'role': 'user', 'content':
+                            '请现在调用 request_confirmation 发出可点击的制表确认卡，并按用户要求传入候选范围。'})
                         self.save_execution()
                         return {'next_role': 'continue'}
-                    self.reply = {'status': 'insufficient_data',
-                                  'text': '本轮未能保存志愿草案。请在对话中查看已有调查及待核实事项。'}
+                    else:
+                        self.reply = {'status': 'insufficient_data', 'text': '本轮未能发出志愿方案确认卡。请重试制表请求。'}
                 else:
                     self.reply = {'status': 'completed', 'text': message.content.strip()}
                 ex['phase'] = 'done'
@@ -629,15 +677,144 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
         self.save_execution()
         return {'next_role': 'end' if ex['phase'] == 'done' else 'continue'}
 
+    async def resolve_authorized_handoff(self):
+        """Complete the required research and start planning without another routing decision."""
+        ex = self.execution
+        if ex['phase'] != 'plan_handoff':
+            ex['phase'] = 'plan_handoff'
+            self.save_execution()
+        tasks = ex.get('parallel_tasks', {})
+        # A planner that has already been delegated owns this run's submission.
+        planners = [sid for sid, task in tasks.items() if task['delegation']['agent'] == 'planner']
+        if planners and not ex.get('saved_plan_id'):
+            await self.wait_tasks(planners, 'all')
+        if ex.get('saved_plan_id'):
+            self.reply = self.saved_plan_reply()
+        elif planners or ex.get('observations', {}).get('planner'):
+            outcome = tasks[planners[-1]].get('result', {}) if planners else {}
+            self.reply = self.unsaved_plan_reply(outcome)
+        else:
+            admissions = [sid for sid, task in tasks.items() if task['delegation']['agent'] == 'admissions']
+            if admissions:
+                await self.wait_tasks(admissions, 'all')
+            observations = ex.get('observations', {})
+            results = [entry['result'] for entry in observations.get('coordinator', [])
+                       if entry['tool'] == 'delegate_task' and entry['result'].get('role') == 'admissions']
+            results.extend(tasks[sid]['result'] for sid in admissions)
+            scope = self.confirmed_candidate_sources()
+            stale_report = False
+            for result in reversed(results):
+                if not result.get('candidate_count'):
+                    continue
+                aid = result['artifact_id']
+                try:
+                    report = self.current_artifact(aid)
+                except ValueError:
+                    stale_report = True
+                    continue
+                sources = report['candidate_sources']
+                if scope and any(sources.get(cid) != source for cid, source in scope.items()):
+                    stale_report = True
+                    continue
+                return await self.begin_report_plan(aid, sources, observations, tasks)
+
+            error = next((result['error'] for result in reversed(results) if result.get('error')), None)
+            if stale_report:
+                text = '招生报告未覆盖已确认的候选或引用的历史来源已变化，方案未保存。'
+            elif error:
+                text = f'招生调查未完成。{error.rstrip("。")}。方案未保存。'
+            else:
+                lookups = [entry['result'] for entries in [
+                    observations.get('admissions', []),
+                    *(tasks[sid]['cursor'].get('observations', {}).get('admissions', []) for sid in admissions),
+                ] for entry in entries if entry['tool'] == 'query_candidates' and entry['result'].get('ok')]
+                if lookups and all(result.get('total') == 0 for result in lookups):
+                    filters = list(dict.fromkeys('、'.join(filter(None, [
+                        result.get('province', ''), result['filters'].get('subject_type', ''),
+                        result['filters'].get('school', ''), result['filters'].get('major', ''),
+                        result['filters'].get('city', ''), result['filters'].get('enrollment_type', ''),
+                        '、'.join(map(str, result['filters'].get('years', []))),
+                        f"{result['rank_year']} 年有位次" if result.get('rank_year') else '',
+                    ])) for result in lookups if result.get('filters')))
+                    text = '已完成的招生查询没有返回匹配候选。'
+                    if filters:
+                        text += '查过的条件包括' + '、'.join(f'「{item}」' for item in filters[-4:]) + '。'
+                    text += '方案未保存。'
+                else:
+                    text = '本轮未取得带历史来源的候选报告，方案未保存。'
+            self.reply = {'status': 'insufficient_data', 'text': text}
+        ex['phase'] = 'done'
+        self.save_execution()
+        return {'next_role': 'end'}
+
+    async def begin_report_plan(self, aid, sources, observations, tasks):
+        course_results = [entry['result'] for entry in observations.get('coordinator', [])
+                          if entry['tool'] == 'delegate_task' and entry['result'].get('role') == 'major_research']
+        course_results.extend(task.get('result', {}) for task in tasks.values()
+                              if task['delegation']['agent'] == 'major_research')
+        other_reports = []
+        for result in course_results:
+            if result.get('artifact_id'):
+                try:
+                    other_reports.append(self.current_artifact(result['artifact_id']))
+                except ValueError:
+                    continue
+        goal = '根据本轮招生报告和已确认的范围生成志愿方案，保留未核实事项。'
+        self.delegation = await self.invoke_tool('coordinator', 'delegate_task', {
+            'agent': 'planner', 'goal': goal,
+            'artifact_ids': [aid, *dict.fromkeys(item['artifact_id'] for item in other_reports)][:10],
+        }, 'automatic_plan_delegate')
+        self.delegation['call_id'] = 'automatic_plan'
+        self.execution['plan_handoff_candidate_sources'] = sources
+        self.execution['phase'] = 'model'
+        self.execution['specialist_calls'] = 0
+        for name in ('staged_rows', 'history_plan_brief'):
+            self.execution.pop(name, None)
+        observations['planner'] = []
+        self.activate('planner', fresh=True)
+        evidence = await self.invoke_tool('planner', 'read_artifact', {'artifact_id': aid}, 'automatic_plan_read')
+        approved = list(self.execution['plan_confirmations'].values())
+        brief = {'approved_requests': [{key: item.get(key) for key in ('user_request', 'text')} for item in approved],
+                 'admissions_report': evidence,
+                 'instruction': '后端已读取招生报告。直接用其中的候选和历史来源提交方案，年份由已确认的画像自动填入。'}
+        self.execution['history_plan_brief'] = brief
+        self.role_messages['planner'].append({'role': 'user', 'content': json.dumps(brief, ensure_ascii=False)})
+        self.execution['metrics'].extend({'step_id': step_id, 'role': role, 'kind': 'tool',
+            'name': name, 'ok': True, 'duration_ms': 0}
+            for step_id, role, name in [('automatic_plan_delegate', 'coordinator', 'delegate_task'),
+                                        ('automatic_plan_read', 'planner', 'read_artifact')])
+        self.save_execution()
+        return {'next_role': 'continue'}
+
+    def unsaved_plan_reply(self, result):
+        ex = self.execution
+        entries = list(ex.get('observations', {}).get('planner', []))
+        for task in ex.get('parallel_tasks', {}).values():
+            entries.extend(task['cursor'].get('observations', {}).get('planner', []))
+        for entry in reversed(entries):
+            review_id = entry['result'].get('review_id')
+            review = self.state['artifacts'].get(review_id, {})
+            if entry['tool'] == 'submit_plan' and review.get('blocking'):
+                reasons = list(dict.fromkeys(issue['description'] for issue in review['issues']
+                                             if issue['severity'] == 'blocking'))
+                return {'status': 'insufficient_data', 'review_id': review_id,
+                        'text': '方案审核未通过，暂未保存。' + '\n\n' + '\n'.join(f'- {reason}' for reason in reasons)}
+        detail = result.get('error') or result.get('summary')
+        if not detail:
+            tool_error = next((entry['result'].get('error') for entry in reversed(entries)
+                               if entry['tool'] == 'submit_plan' and entry['result'].get('error')), None)
+            detail = tool_error or '规划 Agent 未提交可保存的方案。'
+        return {'status': 'insufficient_data', 'text': '方案未保存。' + detail}
+
     def saved_plan_reply(self):
         plan = self.state['artifacts'][self.execution['saved_plan_id']]
         review = self.state['artifacts'][plan['review_id']]
-        text = f"已保存第 {plan['plan_version']} 版志愿研究草案，共 {len(plan['rows'])} 条候选。"
+        text = f"已保存第 {plan['plan_version']} 版志愿方案，共 {len(plan['rows'])} 条候选。"
         if plan['excluded']:
             text += f"另有 {len(plan['excluded'])} 条因条件不符已排除。"
         if review['missing']:
             text += '待核实事项包括' + '、'.join(review['missing']) + '。'
-        return {'status': 'completed', 'text': text + '可在志愿表中查看草案及来源。',
+        return {'status': 'completed', 'text': text + '可在志愿方案中查看方案及来源。',
                 'artifact_id': plan['artifact_id']}
 
     def finish_specialist(self, result):
@@ -650,11 +827,15 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
             self.parent.execution['parallel_tasks'][self.delegation['subtask_id']]['result'] = result
             self.execution['phase'] = 'done'
             return
+        if self.delegation.get('call_id') == 'automatic_plan':
+            self.reply = self.saved_plan_reply() if self.execution.get('saved_plan_id') else self.unsaved_plan_reply(result)
+            self.execution['phase'] = 'done'
+            return
         if self.delegation.get('call_id') == 'program_plan':
             if self.execution.get('saved_plan_id'):
                 self.reply = self.saved_plan_reply()
             else:
-                self.reply = {'status': 'insufficient_data', 'text': '招生报告已保存，草案未能保存。'}
+                self.reply = {'status': 'insufficient_data', 'text': '招生报告已保存，方案未能保存。'}
             self.reply['text'] += '\n\n' + self.program_section('major_research')[1]
             self.execution['phase'] = 'done'
             return
@@ -692,7 +873,7 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
 
         aid = report['artifact_id']
         self.delegation = await self.invoke_tool('coordinator', 'delegate_task', {
-            'agent': 'planner', 'goal': '为所选候选拟一份带历史来源的志愿研究草案。保留资格、计划和费用未知项。',
+            'agent': 'planner', 'goal': '为所选候选拟一份带历史来源的志愿方案。保留资格、计划和费用未知项。',
             'artifact_ids': [aid],
         }, 'history_plan_delegate')
         self.delegation['call_id'] = 'selected_history_plan'
@@ -733,7 +914,7 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
                 'kind': 'tool', 'name': 'query_candidates', 'ok': valid,
                 'duration_ms': (time.monotonic() - started) * 1000})
             if not valid:
-                self.reply = {'status': 'insufficient_data', 'text': '已确认候选的历史证据发生变化，请重新选择并确认后生成草案。'}
+                self.reply = {'status': 'insufficient_data', 'text': '已确认候选的历史证据发生变化，请重新选择并确认后生成方案。'}
                 self.execution['phase'] = 'done'
                 self.save_execution()
                 return {'next_role': 'end'}
@@ -747,7 +928,7 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
             review_id, review = self.record_plan_review(validation, target_year=basic['target_year'],
                                                         source_ids=list(scope.values()))
             explanations = [describe_policy_conflict(item, with_links=True) for item in review['policy_conflicts']]
-            text = '\n\n'.join([*explanations, '相关来源仍需核对，草案暂未保存。'])
+            text = '\n\n'.join([*explanations, '相关来源仍需核对，方案暂未保存。'])
             self.reply = {'status': 'insufficient_data', 'text': text, 'review_id': review_id}
             self.execution['phase'] = 'done'
             self.save_execution()
@@ -757,7 +938,7 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
         aid = report['artifact_id']
         approval = next(iter(self.execution['plan_confirmations'].values()))
         self.delegation = await self.invoke_tool('coordinator', 'delegate_task', {
-            'agent': 'planner', 'goal': '仅为本轮确认的候选生成研究草案，按用户要求排序并解释取舍。',
+            'agent': 'planner', 'goal': '仅为本轮确认的候选生成志愿方案，按用户要求排序并解释取舍。',
             'artifact_ids': [aid],
         }, 'scoped_plan_delegate')
         self.delegation['call_id'] = 'scoped_plan'
@@ -824,13 +1005,13 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
                 raise ValueError('不能同时确认互相冲突的预算提案')
             history_references = {p.get('history_candidate_id') for _, p in confirmations} - {None}
             if len(history_references) > 1:
-                raise ValueError('不同历史候选的志愿草案请分别确认')
+                raise ValueError('不同历史候选的志愿方案请分别确认')
             plans = {cid: pending for cid, pending in confirmations if pending['kind'] == 'plan'}
             if len(plans) > 1 and any(item.get('candidate_sources') for item in plans.values()):
-                raise ValueError('已有明确候选范围的志愿草案请分别确认')
+                raise ValueError('已有明确候选范围的志愿方案请分别确认')
             resulting_version = self.state['profile_version'] + sum(p['kind'] == 'hard' for _, p in confirmations)
             if any(p['kind'] == 'plan' and p['profile_version'] != resulting_version for _, p in confirmations):
-                raise ValueError('画像已变化，请重新确认志愿表范围')
+                raise ValueError('画像已变化，请重新确认志愿方案范围')
             if any(p['kind'] == 'plan' for _, p in confirmations):
                 require_plan_profile(self.state)
             for cid, pending in confirmations:
@@ -891,6 +1072,9 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
             if self.execution.get('saved_plan_id'):
                 self.reply = self.saved_plan_reply()
                 self.reply['text'] += f'其余调查因{reason}停止。'
+            elif self.delegation and self.delegation.get('call_id') == 'automatic_plan':
+                self.reply = self.unsaved_plan_reply({'error': f'规划阶段因{reason}停止。'})
+                self.reply['status'] = 'degraded'
             else:
                 self.reply = {'status': 'degraded', 'text': f'{reason}，本轮调查未完成。已保存的研究成果仍可查看。'}
         except (APIConnectionError, RateLimitError, InternalServerError,

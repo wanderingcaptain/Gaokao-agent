@@ -161,7 +161,7 @@ class ProgramResearchFlow:
                 self.save_execution()
                 return {'next_role': 'continue'}
         status = 'completed' if history_ok and course_ok and not self.authorized else 'insufficient_data'
-        self.reply = {'status': status, 'text': '\n\n'.join([history, course] + (['草案未保存。'] if self.authorized else []))}
+        self.reply = {'status': status, 'text': '\n\n'.join([history, course] + (['方案未保存。'] if self.authorized else []))}
         self.execution['phase'] = 'done'
         self.save_execution()
         return {'next_role': 'end'}

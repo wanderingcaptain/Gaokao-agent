@@ -128,8 +128,8 @@ async function manageResearch(page) {
   await page.getByText(/模型服务额度不足/).waitFor();
   await page.reload();
   await page.getByRole('button', {name: '按原范围重试', exact: true}).click();
-  await page.locator('.message.assistant').getByText(/已保存第 1 版志愿研究草案/).waitFor();
-  await page.getByRole('link', {name: '查看本轮志愿草案', exact: true}).click();
+  await page.locator('.plan-result').getByRole('table', {name: '有序候选'}).waitFor();
+  await page.getByRole('link', {name: '查看本轮志愿方案', exact: true}).click();
   await page.getByRole('table', {name: '有序候选'}).waitFor();
   await verifyHeaderControls(page, 4);
   await page.getByRole('heading', {name: /资料来源/}).waitFor();
@@ -341,11 +341,11 @@ async function verifyConversations(page) {
   release();
   await late;
   await page.getByRole('heading', {name: '测试停止研究', exact: true}).waitFor();
-  assert.equal(await page.getByRole('link', {name: '查看本轮志愿草案'}).count(), 0);
+  assert.equal(await page.getByRole('link', {name: '查看本轮志愿方案'}).count(), 0);
   await page.goto(first);
   await page.locator('#workspace').waitFor();
   assert.equal(await page.locator('#message').inputValue(), '另一个会话的草稿');
-  await page.getByRole('link', {name: '查看本轮志愿草案'}).waitFor();
+  await page.getByRole('link', {name: '查看本轮志愿方案'}).waitFor();
   await page.getByRole('button', {name: '对话设置：院校研究已更新', exact: true}).click();
   await page.locator('#archive-session').click();
   await page.getByText('此对话已归档。').waitFor();
@@ -475,7 +475,7 @@ async function verifyLiveHistoryQuestion(page, base, label, lookup, verifyNames)
   assert.match(await table.innerText(), /20\d{2} 年 [0-9,]+ 位/);
   await report.getByText('资料来源（8）', {exact: true}).click();
   await report.getByText('db_', {exact: false}).first().waitFor();
-  assert.equal(await reply.getByRole('link', {name: '查看本轮志愿草案'}).count(), 0);
+  assert.equal(await reply.getByRole('link', {name: '查看本轮志愿方案'}).count(), 0);
   await page.locator('#confirmations').waitFor({state: 'hidden'});
 
   const counts = modelSteps.map(step => step.usage.total_tokens);
@@ -504,7 +504,7 @@ async function verifyLiveScopedPlan(page, base, withExclusion = false) {
   const card = page.locator('#confirmations .confirmation');
   await card.getByText(firstSchool, {exact: false}).waitFor();
   await card.getByText(/广东工业大学/).waitFor();
-  assert.equal(await page.getByRole('link', {name: '查看本轮志愿草案'}).count(), 0);
+  assert.equal(await page.getByRole('link', {name: '查看本轮志愿方案'}).count(), 0);
 
   const confirmed = Date.now();
   const result = await liveRun(page, base, () => card.getByRole('button', {name: '确认并继续'}).click(), timeout);
@@ -515,7 +515,7 @@ async function verifyLiveScopedPlan(page, base, withExclusion = false) {
   assert.deepEqual(models.map(step => [step.role, step.ok]), [['planner', true]]);
   assert.deepEqual(result.steps.filter(step => step.kind === 'tool').map(step => [step.name, step.ok]),
     [['submit_plan', true]]);
-  await page.getByRole('link', {name: '查看本轮志愿草案', exact: true}).click();
+  await page.getByRole('link', {name: '查看本轮志愿方案', exact: true}).click();
   const table = page.getByRole('table', {name: '有序候选'});
   await table.waitFor();
   assert.equal(await table.locator('tbody tr').count(), withExclusion ? 1 : 2);
@@ -533,7 +533,8 @@ async function verifyLiveScopedPlan(page, base, withExclusion = false) {
   } else {
     await table.getByText(firstSchool, {exact: false}).first().waitFor();
   }
-  assert.match(await table.innerText(), /待核实/);
+  assert.deepEqual(await table.getByRole('columnheader').allTextContents(),
+    ['顺序', '学校', '专业', '位次参考', '招生类型', '城市', '推荐理由', '进一步判断']);
   await page.getByRole('heading', {name: /资料来源/}).waitFor();
   console.log(`${withExclusion ? 'E13' : 'E08'} Chrome 验收通过 · 合计 ${((finished - started) / 1000).toFixed(2)} 秒 · 确认后 ${((finished - confirmed) / 1000).toFixed(2)} 秒 · 1 次规划模型调用 · ${models[0].usage.total_tokens ?? '未知'} token`);
 }
@@ -607,7 +608,7 @@ async function verifyLive(page, base, restart) {
 
 async function verifyLiveDelivery(page, base) {
   await openLiveHistory(page);
-  await page.getByRole('button', {name: '拟研究草案', exact: true}).first().click();
+  await page.getByRole('button', {name: '生成志愿方案', exact: true}).first().click();
   const draft = await page.locator('#message').inputValue();
   assert.match(draft, /北京邮电大学/);
   console.log('真实历史库查询通过');
@@ -620,6 +621,9 @@ async function verifyLiveDelivery(page, base) {
   const card = page.locator('#confirmations .confirmation');
   await card.waitFor();
   assert.equal(await card.locator('p').textContent(), first.text);
+  assert.equal(await card.locator('strong').textContent(), '制表请求');
+  assert.equal(await page.locator('#messages .plan-result, #messages .inline-report, #messages #run-activity').count(), 0);
+  assert.equal(await page.locator('#messages .message.assistant').filter({hasText: first.text}).count(), 0);
   await verifyConfirmationLayout(page);
   await page.locator('#sessions .session-more').first().click();
   await page.getByRole('dialog', {name: '对话设置'}).getByRole('button', {name: '关闭'}).click();
@@ -630,12 +634,23 @@ async function verifyLiveDelivery(page, base) {
     '未记录成功的方案模型调用');
   const submissions = finished.steps.filter(step => step.name === 'submit_plan');
   assert.deepEqual(submissions.map(step => step.ok), [true], '所选候选应首次提交即通过审核');
-  assert.ok(finished.artifact_id, '缺少本轮草案编号');
-  const planLink = page.getByRole('link', {name: '查看本轮志愿草案', exact: true});
+  assert.ok(finished.artifact_id, '缺少本轮方案编号');
+  const inlinePlan = page.locator('#messages .plan-result');
+  await inlinePlan.getByRole('table', {name: '有序候选'}).waitFor();
+  assert.equal(await inlinePlan.count(), 1);
+  assert.equal(await page.locator('#messages .inline-report').count(), 0);
+  assert.doesNotMatch(await inlinePlan.innerText(), /已保存第|历史分层/);
+  const planLink = page.getByRole('link', {name: '查看本轮志愿方案', exact: true});
   assert.equal(new URL(await planLink.getAttribute('href'), base).searchParams.get('plan'), finished.artifact_id);
   await planLink.click();
   await page.getByRole('table', {name: '有序候选'}).waitFor();
-  assert.match(await page.getByRole('table', {name: '有序候选'}).innerText(), /待核实/);
+  const table = page.getByRole('table', {name: '有序候选'});
+  assert.deepEqual(await table.getByRole('columnheader').allTextContents(),
+    ['顺序', '学校', '专业', '位次参考', '招生类型', '城市', '推荐理由', '进一步判断']);
+  for (const rank of await table.locator('tbody tr td:nth-child(4)').allTextContents()) assert.match(rank, /^\d[\d,]*$|^暂无$/);
+  assert.doesNotMatch((await table.locator('tbody td:nth-child(6)').allTextContents()).join(' '), /待核实|专业组|招生条件/);
+  assert.equal(await page.evaluate(() => formatReferenceRank(12345.5)), '12,346');
+  assert.equal(await page.evaluate(() => shortRecommendation('稳｜历史位次接近。这里是后续的长描述。')), '历史位次接近');
   await page.getByRole('heading', {name: /资料来源/}).waitFor();
   await page.getByRole('table', {name: '历史录取记录'}).first().waitFor();
   assert.match(await page.locator('#artifact-content').innerText(), /北京邮电大学/);
@@ -782,7 +797,7 @@ async function main() {
     assert.equal(await mobile.evaluate(() => document.documentElement.scrollWidth), 375);
     const library = await other.newPage();
     await library.goto(base + '/plans');
-    await library.getByRole('heading', {name: '还没有志愿表'}).waitFor();
+    await library.getByRole('heading', {name: '还没有志愿方案'}).waitFor();
     assert.equal(await library.locator('.plan-entry').count(), 0);
     await library.close();
     await mobile.locator('#mobile-history').click();

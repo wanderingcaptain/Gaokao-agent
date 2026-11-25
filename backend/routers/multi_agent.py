@@ -16,7 +16,7 @@ from services.auth_service import get_current_user
 from services.run_store import encode, load_state, save_state, public_run, event, record_outcome, TERMINAL
 from services.run_worker import RunWorker
 from services import debug_trace, knowledge
-from agents.runtime import MultiAgentRuntime, RUN_TIMEOUT_SECONDS, new_state
+from agents.runtime import MultiAgentRuntime, RUN_TIMEOUT_SECONDS, is_plan_request, new_state
 from agents.schemas import normalize_subjects
 from agents.research import query_history
 from providers.client import CHAT_PROVIDERS, ChatProvider, ModelSettings
@@ -304,6 +304,7 @@ async def message(sid: str, body: Message, request: Request, response: Response,
         if previous:
             previous_payload = json.loads(previous.input_json)
             previous_payload.pop('model_name', None)
+            previous_payload.pop('plan_stage', None)
             if previous_payload != payload:
                 raise HTTPException(409, '同一请求编号内容不同')
             rid = previous.id
@@ -333,15 +334,18 @@ async def message(sid: str, body: Message, request: Request, response: Response,
             plan_confirmations = [state['pending'][cid] for cid in body.confirmed_ids
                                   if state['pending'][cid]['kind'] == 'plan']
             if len(plan_confirmations) > 1 and any(item.get('candidate_sources') for item in plan_confirmations):
-                raise HTTPException(422, '已有明确候选范围的志愿草案请分别确认')
+                raise HTTPException(422, '已有明确候选范围的志愿方案请分别确认')
             if plan_confirmations:
+                payload['plan_stage'] = 'generation'
                 try:
                     require_plan_profile(state)
                 except ValueError as exc:
                     raise HTTPException(422, str(exc)) from exc
+            elif not body.confirmed_ids and (body.history_plan or is_plan_request(body.text)):
+                payload['plan_stage'] = 'confirmation'
             confirmed_candidates = {state['pending'][cid].get('history_candidate_id') for cid in body.confirmed_ids}
             if len(confirmed_candidates - {None}) > 1:
-                raise HTTPException(422, '不同历史候选的志愿草案请分别确认')
+                raise HTTPException(422, '不同历史候选的志愿方案请分别确认')
             if row.active_request_id:
                 raise HTTPException(409, '会话已有活动请求')
             rid = uuid4().hex

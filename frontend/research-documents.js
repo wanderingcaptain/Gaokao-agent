@@ -20,13 +20,13 @@ function planUrl(session, artifact) {
 }
 
 function planLink(plan) {
-  const link = element('a', '查看本轮志愿草案', 'document-link');
+  const link = element('a', '查看本轮志愿方案', 'document-link');
   link.href = planUrl(sid, plan.artifact_id);
   return link;
 }
 
 async function openPlanLibrary() {
-  document.title = '志愿表 · 高考 Agent';
+  document.title = '志愿方案 · 高考 Agent';
   const query = new URLSearchParams(location.search);
   const {plans} = await api('/plans');
   const requested = query.get('plan');
@@ -35,7 +35,7 @@ async function openPlanLibrary() {
     ? plans.find(p => p.artifact_id === requested && p.session_id === sourceSession)
     : plans.find(p => p.session_id === sourceSession) || plans[0];
   const library = $('plan-library');
-  library.replaceChildren(element('h2', '已保存的志愿表'));
+  library.replaceChildren(element('h2', '已保存的志愿方案'));
   for (const plan of plans) {
     const link = element('a', null, 'plan-entry');
     link.href = planUrl(plan.session_id, plan.artifact_id);
@@ -48,16 +48,16 @@ async function openPlanLibrary() {
   $('back-to-chat').href = session ? '/?session=' + encodeURIComponent(session) : '/';
   if (!selected) {
     $('export-artifact').hidden = true;
-    $('artifact-title').textContent = requested ? '无法打开这份志愿表' : '还没有志愿表';
-    $('artifact-content').textContent = requested ? '可从已保存的志愿表中选择其他版本。' : '在对话中生成并保存草案后，即可在这里查看。';
+    $('artifact-title').textContent = requested ? '无法打开这份志愿方案' : '还没有志愿方案';
+    $('artifact-content').textContent = requested ? '可从已保存的志愿方案中选择其他版本。' : '在对话中保存志愿方案后，即可在这里查看。';
     return;
   }
   const detail = await api('/plans/' + encodeURIComponent(selected.session_id) + '/' + encodeURIComponent(selected.artifact_id));
   showPlan(detail.plan, detail);
   if (!selected.archived) {
-    $('artifact-content').append(button('围绕这份志愿表继续', () => {
+    $('artifact-content').append(button('围绕这份志愿方案继续', () => {
       const draftKey = key('draft', selected.session_id);
-      const prompt = '请基于这份志愿表（' + selected.artifact_id + '）继续分析待核实事项。';
+      const prompt = '请基于这份志愿方案（' + selected.artifact_id + '）继续分析待核实事项。';
       const draft = [localStorage.getItem(draftKey)?.trimEnd(), prompt].filter(Boolean).join('\n');
       if (draft.length > $('message').maxLength) return notify('对话草稿过长，请先返回对话整理输入内容。');
       localStorage.setItem(draftKey, draft);
@@ -130,9 +130,48 @@ function reportNode(report, state) {
   return block;
 }
 
-function savedTier(row) {
-  // Earlier drafts stored the planner's label at the start of the reason.
-  return row.historical_tier || /^([冲稳保](?:[/／][冲稳保])?(?:过渡)?(?:[(（][^()（）|｜]{1,8}[)）])?)\s*[｜|]/.exec(row.reason || '')?.[1] || '未记录';
+function formatReferenceRank(value) {
+  if (value == null || value === '') return '暂无';
+  const rank = Number(value);
+  return Number.isFinite(rank) && rank > 0 ? Math.round(rank).toLocaleString('zh-CN') : '暂无';
+}
+
+function shortRecommendation(value = '') {
+  const reason = (value || '').replace(/^[冲稳保](?:[/／][冲稳保])?(?:档|层|过渡)?(?:[(（][^()（）|｜]{1,8}[)）])?\s*[｜|]\s*/, '');
+  const first = reason.split(/[。；;\n]/, 1)[0].trim();
+  return first.length > 40 ? first.slice(0, 40).trimEnd() + '…' : first || '—';
+}
+
+function furtherJudgement(row, excluded) {
+  const judgement = [
+    !excluded && row.tradeoffs,
+    ...(row.differences || []).filter(reason => !row.reason?.includes(reason)),
+  ].filter(Boolean).map(text => text.trim()).filter(text => text && text !== '待核实');
+  return judgement.map(text => text.replace(/(^|[。；;，,、])([^。；;，,、]{1,18})待核实(?=[。；;，,、]|$)/g, '$1核对$2'))
+    .join('。') || '—';
+}
+
+function planTables(artifact, showHeadings = true) {
+  const content = document.createDocumentFragment();
+  for (const [label, rows, excluded] of [['有序候选', artifact.rows, false], ['条件不符', artifact.excluded || [], true]]) {
+    if (!rows.length) continue;
+    if (showHeadings || excluded) content.append(element('h3', `${label}（${rows.length}）`));
+    content.append(makeTable(['顺序', '学校', '专业', '位次参考', '招生类型', '城市',
+      excluded ? '排除原因' : '推荐理由', '进一步判断'],
+      rows.map((row, index) => [
+        index + 1, row.university_name, row.major_name, formatReferenceRank(row.historical_risk?.reference_rank),
+        row.enrollment_type, row.city,
+        excluded ? row.reason : shortRecommendation(row.reason),
+        furtherJudgement(row, excluded),
+      ]), label));
+  }
+  return content;
+}
+
+function planMessage(plan) {
+  const row = element('article', null, 'message assistant plan-result');
+  row.append(planLink(plan), planTables(plan, false));
+  return row;
 }
 
 function usesUnverifiedSources(artifact, state) {
@@ -162,31 +201,9 @@ function showPlan(artifact, state) {
     content.append(strategy);
   }
   const policySources = new Map();
-  if (artifact.rows) {
-    content.append(element('p', '研究草案。请核实目标年度的正式招生计划、专业组及报考资格。', 'subtle'));
-    if (artifact.tier_rules) {
-      const {steady_from, safe_from} = artifact.tier_rules;
-      content.append(element('p', `历史位次差额 = 近三个记录年份有效最低位次中位数 − 考生位次。低于 ${steady_from} 为冲，从 ${steady_from} 到低于 ${safe_from} 为稳，达到 ${safe_from} 为保。仅用于本表的历史比较。`, 'subtle'));
-    }
-    for (const [label, rows, excluded] of [['有序候选', artifact.rows, false], ['条件不符', artifact.excluded || [], true]]) {
-      if (!rows.length) continue;
-      content.append(element('h3', `${label}（${rows.length}）`));
-      content.append(makeTable(['顺序', '院校和专业', '历史分层', '历史参考位次', '招生类型', '城市与招生资格',
-        excluded ? '排除原因' : '推荐理由', excluded ? '待核实' : '取舍与待核实'],
-        rows.map((row, index) => [
-          index + 1,
-          [row.university_name, row.major_name].filter(Boolean).join('\n'),
-          savedTier(row), row.historical_risk?.reference_rank ?? '暂无', row.enrollment_type,
-          [row.city, row.eligibility === 'eligible' ? '已建模招生条件通过' : ELIGIBILITY[row.eligibility] || row.eligibility,
-            row.qualification?.group_code && '专业组 ' + row.qualification.group_code].filter(Boolean).join('\n'),
-          row.reason,
-          [!excluded && row.tradeoffs, ...(row.differences || []).filter(reason => !row.reason?.includes(reason)),
-            ...(row.unverified || [])].filter(Boolean).join('；'),
-        ]), label));
-      for (const row of rows) {
-        for (const policy of row.qualification?.sources || []) policySources.set(policy.policy_id, policy);
-      }
-    }
+  content.append(planTables(artifact));
+  for (const row of [...artifact.rows, ...(artifact.excluded || [])]) {
+    for (const policy of row.qualification?.sources || []) policySources.set(policy.policy_id, policy);
   }
   for (const issue of artifact.issues || []) {
     content.append(element('p', `${issue.severity === 'blocking' ? '需修正' : '待核实'}：${issue.description}\n建议：${issue.requested_action}`, 'pre-line'));

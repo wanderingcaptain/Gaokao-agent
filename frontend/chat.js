@@ -10,7 +10,6 @@ const STATUS = {
 };
 const ROLES = {coordinator: '协调', major_research: '专业研究', admissions: '招生研究', planner: '志愿规划', reviewer: '方案审核'};
 const FIELDS = {interest: '兴趣', career_goal: '职业方向', learning_preference: '学习偏好', excluded_city: '排除城市', annual_budget_max: '年度预算上限'};
-const ELIGIBILITY = {eligible: '条件符合', ineligible: '条件不符', unknown: '待核实', conflicting: '资料冲突'};
 const SUBJECTS = ['物理', '历史', '化学', '生物', '地理', '政治'];
 let account = null;
 let authEpoch = 0;
@@ -174,7 +173,7 @@ function clearAccount(token, stripSession = false) {
   setAuthMode('login');
   $('plan-page').hidden = $('plans-home').hidden = true;
   $('plan-library').replaceChildren();
-  $('artifact-title').textContent = '我的志愿表';
+  $('artifact-title').textContent = '我的志愿方案';
   $('back-to-chat').href = '/';
   if (stripSession) history.replaceState(null, '', location.pathname);
 }
@@ -345,9 +344,9 @@ function renderControls() {
   $('send').textContent = submitting ? '正在提交…' : '发送 ↑';
   const reference = account && stored(key('history_candidate'));
   const hasReference = reference?.prompt && $('message').value.includes(reference.prompt);
-  $('composer-hint').textContent = run ? '收到，您可以离开当前页面，您的记录会被保存' :
+  $('composer-hint').textContent = run?.plan_stage ? '' : run ? '收到，您可以离开当前页面，您的记录会被保存' :
     activeRun ? '研究结束后可发送，草稿会自动保存。' :
-    hasReference ? (reference.plan && $('message').value.trim() === reference.prompt ? '为所选候选拟一份研究草案' : '已关联所选历年录取候选') :
+    hasReference ? (reference.plan && $('message').value.trim() === reference.prompt ? '为所选候选生成志愿方案' : '已关联所选历年录取候选') :
     'Enter 发送 · Shift + Enter 换行';
   $('edit-profile').disabled = !!activeRun;
   $('cancel').disabled = !run || !!run.cancel_requested || cancelling;
@@ -390,14 +389,36 @@ function renderConversation(forceScroll = false) {
   const plans = artifacts.filter(a => a.rows);
   const plansByRun = new Map(plans.filter(p => p.contract?.run_id).map(p => [p.contract.run_id, p]));
   const attachedReviews = new Set(plans.map(a => a.review_id));
+  const runs = new Map((current?.runs || []).map(item => [item.id, item]));
+  if (run) runs.set(run.id, run);
+  const pendingPlanTexts = new Set(Object.values(state?.pending || {}).filter(item =>
+    item.kind === 'plan' && item.profile_version === state.profile_version).map(item => item.text));
   for (const artifact of artifacts.sort((a, b) => a.created_at - b.created_at)) {
     if (artifact.rows || attachedReviews.has(artifact.artifact_id)) continue;
     const runId = artifact.contract?.run_id || 'legacy';
+    const owner = runs.get(runId);
+    if (plansByRun.has(runId) || owner?.plan_stage || owner?.result?.confirmation_id) continue;
     if (!reportsByRun.has(runId)) reportsByRun.set(runId, []);
     reportsByRun.get(runId).push(artifact);
   }
   const latest = current?.runs[0];
   for (const [index, message] of conversation.entries()) {
+    if (message.role === 'user') {
+      const next = conversation[index + 1];
+      const confirmed = next?.role === 'assistant' && runs.get(next.run_id);
+      if (confirmed?.input_text === message.content &&
+          (confirmed.plan_stage === 'generation' || (confirmed.confirmed && plansByRun.has(confirmed.id)))) continue;
+    }
+    const messageRun = runs.get(message.run_id);
+    if (message.role === 'assistant') {
+      const plan = state.artifacts?.[message.artifact_id] || plansByRun.get(message.run_id);
+      if (plan?.rows) {
+        log.append(planMessage(plan));
+        continue;
+      }
+      if ((messageRun?.status === 'waiting' && messageRun.result?.confirmation_id) ||
+          (messageRun?.plan_stage === 'confirmation' && pendingPlanTexts.has(message.content))) continue;
+    }
     const reveal = index === conversation.length - 1 && message.role === 'assistant'
       && replyRun?.id === latest?.id && terminalReply(latest, message);
     const node = messageNode(message.role, message.content, reveal ? replyRun : null);
@@ -405,20 +426,11 @@ function renderConversation(forceScroll = false) {
       for (const report of reportsByRun.get(message.run_id) || []) node.append(reportNode(report, state));
       reportsByRun.delete(message.run_id);
     }
-    const plan = state.artifacts?.[message.artifact_id] || plansByRun.get(message.run_id);
-    if (message.role === 'assistant' && plan?.rows) {
-      node.append(planLink(plan));
-    }
     log.append(node);
   }
-  if (run && !current?.input_saved && !current?.runs.some(item => item.id === run.id && TERMINAL.has(item.status))) {
+  if (run && run.plan_stage !== 'generation' && !current?.input_saved
+      && !current?.runs.some(item => item.id === run.id && TERMINAL.has(item.status))) {
     log.append(messageNode('user', run.input_text));
-    const saved = state?.artifacts?.[state.plans?.at(-1)];
-    if (saved?.contract?.run_id === run.id) {
-      const notice = messageNode('assistant', `已保存第 ${saved.plan_version} 版志愿研究草案，共 ${saved.rows.length} 条候选。`);
-      notice.append(planLink(saved));
-      log.append(notice);
-    }
   }
   for (const reports of reportsByRun.values()) {
     for (const report of reports) log.append(reportNode(report, state));
@@ -453,7 +465,7 @@ function terminalReply(run, message) {
 }
 
 function renderStreamReply(stream) {
-  if (selectedRun()?.id !== stream.id || current?.input_saved) return;
+  if (selectedRun()?.id !== stream.id || selectedRun()?.plan_stage || current?.input_saved) return;
   const log = $('messages');
   const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
   let row = $('stream-reply');
@@ -610,15 +622,16 @@ function renderConfirmations(state) {
   const entries = Object.entries(state?.pending || {}).filter(([, item]) => item.profile_version === state.profile_version);
   container.hidden = !entries.length || !!selectedSession()?.archived;
   for (const [id, item] of entries) {
-    const description = item.kind === 'hard' ? `记录${FIELDS[item.field] || item.field}：${item.value}` : item.text;
+    const original = item.kind === 'hard' ? `记录${FIELDS[item.field] || item.field}：${item.value}` : item.text;
+    const description = item.kind === 'plan' ? original.replace(/志愿(?:研究|测试)?草案|(?:研究|测试)草案|志愿表/g, '志愿方案') : original;
     const card = element('div', null, 'confirmation');
     const body = element('p', description);
     body.tabIndex = 0;
     const actions = element('div', null, 'actions');
     const retry = item.retry_after_provider_error;
-    actions.append(button(retry ? '按原范围重试' : '确认并继续', () => send('确认：' + description, [id]).catch(handleError), 'primary'),
+    actions.append(button(retry ? '按原范围重试' : '确认并继续', () => send('确认：' + original, [id]).catch(handleError), 'primary'),
       button('略过', () => dismissConfirmation(id).catch(handleError)));
-    card.append(element('strong', retry ? '志愿表尚未生成，可重试原范围' : '待你确认'), body, actions);
+    card.append(element('strong', retry ? '志愿方案尚未生成，可重试原范围' : item.kind === 'plan' ? '制表请求' : '待你确认'), body, actions);
     container.append(card);
   }
 }
@@ -737,7 +750,7 @@ function renderRunActivity() {
   const run = selectedRun();
   const stream = watcher?.id === run?.id ? watcher : null;
   let line = $('run-activity');
-  const label = !run ? '' : run.cancel_requested ? '正在停止…' :
+  const label = !run ? '' : run.cancel_requested ? '正在停止…' : run.plan_stage ? '' :
     stream?.connected === false ? '正在重新连接…' :
     stream?.reply ? '' : run.status === 'queued' ? '已提交，等待执行…' : '思考中…';
   if (!label) {
@@ -1309,7 +1322,7 @@ async function searchHistory(params, offset = 0) {
       card.append(historyTable(candidate.admission_history));
       function attachHistory(plan) {
         const label = `${candidate.university_name}的${candidate.major_name}（${candidate.subject_type}，${candidate.enrollment_type}）`;
-        const prompt = plan ? `请为${label}拟一份带历史来源的志愿研究草案，生成前请我确认。` :
+        const prompt = plan ? `请为${label}生成一份带历史来源的志愿方案，生成前请我确认。` :
           `请研究${label}，帮我核对历史位次与目标年度的报考条件。`;
         if (!appendDraft(prompt)) return;
         localStorage.setItem(key('history_candidate'), JSON.stringify({id: candidate.candidate_id, prompt, plan}));
@@ -1318,7 +1331,7 @@ async function searchHistory(params, offset = 0) {
         $('message').focus();
       }
       const ask = button('放入对话', () => attachHistory(false), 'secondary');
-      const plan = button('拟研究草案', () => attachHistory(true), 'secondary');
+      const plan = button('生成志愿方案', () => attachHistory(true), 'secondary');
       ask.disabled = plan.disabled = !!selectedSession()?.archived;
       const candidateKey = String(candidate.candidate_id);
       const compare = button('加入对照', () => {
