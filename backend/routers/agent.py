@@ -10,6 +10,7 @@ from sqlalchemy import update
 
 from database.models import AgentTask, AgentTurn, SessionLocal, User, UserProfile, RecommendationResult
 from services.auth_service import get_current_user, now_iso
+from services.personal_model import personal_settings
 from services.agent_service import run_recommendation_agent
 from routers.profile import ProfileCreateRequest
 from services.profile_service import build_profile
@@ -80,10 +81,11 @@ async def execute_turn(task_id, turn_id):
         with SessionLocal() as db:
             task = db.get(AgentTask, task_id)
             state = json.loads(task.state_json)
+            settings = personal_settings(db, task.user_id)
         conversation = state["conversation"]
         previous = state["plans"][-1] if state["plans"] else None
         stream = run_recommendation_agent(state["profiles"][-1], conversation=conversation,
-                                          goal=state["goal"], previous=previous)
+                                          goal=state["goal"], previous=previous, settings=settings)
         try:
             async for event in stream:
                 if event["event"] in ("result", "waiting", "error", "answer"):

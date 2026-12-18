@@ -275,19 +275,19 @@ class RuntimeTests(unittest.TestCase):
         state['profile'] = plan_profile()
         runtime = self.runtime(state, [
             ('delegate_task', {'agent': 'planner', 'goal': '未经确认生成志愿表'}),
-            ('request_confirmation', {'text': '是否生成计算机类志愿表？'})])
+            ('request_confirmation', {'text': '是否生成计算机类志愿表？', 'needs_research': True})])
         reply = asyncio.run(runtime.run('请生成计算机类志愿表'))
         self.assertEqual(reply['status'], 'waiting')
         self.assertFalse(state['trace'][0]['ok'])
         self.assertEqual(len(state['artifacts']), 0)
         followup = self.runtime(state, [('request_confirmation', {'text': '重复确认'}), '收到确认。'])
-        asyncio.run(followup.run('确认：是否生成计算机类志愿方案？', [reply['confirmation_id']]))
+        asyncio.run(followup.run('确认：' + reply['text'], [reply['confirmation_id']]))
         self.assertTrue(followup.authorized)
         self.assertNotIn(reply['confirmation_id'], state['pending'])
         context = followup.client.requests[0]['messages']
         self.assertIn('本轮志愿方案操作已获得用户确认', context[0]['content'])
         self.assertEqual(json.loads(context[1]['content'])['approved_plan'],
-                         [{'scope': '是否生成计算机类志愿方案？', 'user_request': '请生成计算机类志愿表'}])
+                         [{'scope': reply['text'], 'user_request': '请生成计算机类志愿表'}])
         exposed = {tool['function']['name'] for tool in followup.client.requests[0]['tools']}
         self.assertFalse({'request_confirmation', 'propose_memory'} & exposed)
         self.assertFalse(state['trace'][-1]['ok'])
@@ -582,7 +582,8 @@ class ApiTests(unittest.TestCase):
                     'source_ids': [c['source_id'] for c in state['candidates'].values()], 'missing': ['当年资格']}),
                 '已完成院校调查。',
             ]
-            confirmation = [('request_confirmation', {'text': '生成计算机类志愿表？'})]
+            confirmation = [('request_confirmation', {'text': '生成计算机类志愿表？',
+                'candidate_ids': [1], 'needs_research': True})]
             plan = [
                 lambda: ('delegate_task', {'agent': 'planner', 'goal': '生成测试方案', 'artifact_ids': [report_id()]}),
                 lambda: ('read_artifact', {'artifact_id': report_id()}),

@@ -57,7 +57,7 @@ def _fallback_result(state: AgentState, message: str) -> dict:
 
 
 async def run_recommendation_agent(profile: dict, db: Session | None = None, *,
-                                   conversation: list | None = None,
+                                   settings: ModelSettings | None = None, conversation: list | None = None,
                                    goal: str = "生成志愿推荐方案",
                                    previous: dict | None = None) -> AsyncIterator[dict]:
     """单轮工具循环；conversation 由任务服务持久化，模型调用期间不持有事务。"""
@@ -97,8 +97,8 @@ risk_score 不是录取概率。缺少学费和具体选科要求时必须标记
     trace = []
     client = None
     try:
-        settings = ModelSettings.from_env()
-        client = _async_client()
+        client = create_client(settings) if settings else _async_client()
+        settings = settings or ModelSettings.from_env()
         async with asyncio.timeout(300):
             for step in range(1, AGENT_MAX_STEPS + 1):
                 state.step_count = step

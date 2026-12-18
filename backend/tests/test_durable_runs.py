@@ -399,6 +399,38 @@ class AsyncApiTests(unittest.TestCase):
         self.engine.dispose()
         self.folder.cleanup()
 
+    def test_personal_deepseek_uses_official_host_and_is_scoped_to_account(self):
+        import secrets
+        from services.personal_model import personal_settings
+        key = 'sk-' + secrets.token_hex(20)
+        path = '/api/v2/agent/settings/deepseek'
+        with patch.dict(os.environ, {'DEEPSEEK_BASE_URL': 'https://gateway.invalid/v1',
+                                     'AGENT_EMBEDDED_WORKER': 'false'}, clear=True):
+            response = self.client.put(path, json={'api_key': key, 'model': 'deepseek-v4-pro'})
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn(key, response.text + self.client.get(path).text)
+            self.assertEqual(self.client.get('/api/v2/agent/models').json()['default_provider'], 'deepseek')
+            self.user.id = 2
+            self.assertIsNone(self.client.get(path).json()['model'])
+            with self.sessions() as db:
+                self.assertIsNone(personal_settings(db, 2))
+                settings = personal_settings(db, 1)
+                self.assertEqual(settings.base_url, 'https://api.deepseek.com')
+                self.assertEqual(settings.api_key, key)
+            self.user.id = 1
+            sid = self.client.post('/api/v2/agent/sessions', json={}).json()['id']
+            response = self.client.post(f'/api/v2/agent/sessions/{sid}/messages', json={
+                'request_id': 'personal', 'text': '你好', 'model_provider': 'deepseek'})
+            self.assertEqual(response.json()['model_name'], 'deepseek-v4-pro')
+            self.assertEqual(self.client.delete(path).status_code, 409)
+            def factory(state, **kwargs):
+                self.assertEqual(kwargs['settings'].api_key, key)
+                return MultiAgentRuntime(state, client=ScriptClient(['你好']), **kwargs)
+            asyncio.run(RunWorker(self.sessions, factory).run_once())
+            self.assertNotIn(key.encode(), (Path(self.folder.name) / 'api.sqlite').read_bytes())
+            self.assertEqual(self.client.delete(path).status_code, 200)
+            self.assertIsNone(self.client.get(path).json()['model'])
+
     def test_model_selection_is_allowlisted_isolated_and_pinned_on_queue(self):
         with patch.dict(os.environ, {'AGENT_EMBEDDED_WORKER': 'false', 'LLM_PROVIDER': 'qwen',
                 'QWEN_MODEL': 'configured-qwen', 'LLM_MODEL': 'legacy-override',

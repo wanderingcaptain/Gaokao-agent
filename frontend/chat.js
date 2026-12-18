@@ -31,11 +31,30 @@ let authMode = 'login';
 let authPending = false;
 let historyRequest = 0;
 let historyQuery = null;
+let historyContext = null;
+let signedInToken = null;
 
 let replyRun = null;
 let replyFrame = 0;
 const devPanel = {selected: null, runId: null, generation: 0, timer: null, rows: new Map()};
 const comparison = new Map();
+const formLogin = location.pathname === '/' && new URLSearchParams(location.search).get('next') === 'form';
+let noticeTimer;
+
+function icon(name) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('class', 'icon');
+  const use = document.createElementNS(svg.namespaceURI, 'use');
+  use.setAttribute('href', '/static/assets/icons.svg#' + name);
+  svg.append(use);
+  return svg;
+}
+
+function iconLabel(control, name, label) {
+  control.replaceChildren(icon(name), document.createTextNode(label));
+  return control;
+}
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -57,7 +76,17 @@ function feedback(id, text = '') {
 }
 
 function notify(text = '') {
+  clearTimeout(noticeTimer);
   feedback('notice', text);
+  if (!text) return;
+  const success = /^(已复制|已退出|考生条件已保存|对话已|标题已)/.test(text);
+  $('notice').classList.toggle('success', success);
+  $('notice').prepend(icon(success ? 'check' : 'info'));
+  const close = button('', () => notify(), 'quiet icon-button');
+  close.setAttribute('aria-label', '关闭提示');
+  close.append(icon('close'));
+  $('notice').append(close);
+  noticeTimer = setTimeout(() => notify(), success ? 2800 : 9000);
 }
 
 function handleError(error) {
@@ -70,11 +99,6 @@ function key(name, id = sid) {
 
 function stored(name) {
   try { return JSON.parse(localStorage.getItem(name)); } catch { return null; }
-}
-
-function requestId() {
-  if (crypto.randomUUID) return crypto.randomUUID();
-  return [...crypto.getRandomValues(new Uint8Array(16))].map(byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 function errorText(detail, fallback) {
@@ -132,14 +156,17 @@ function changeUrl(id, replace = false, removeProfile = false) {
 }
 
 function clearAccount(token, stripSession = false) {
+  clearFillingTab();
   if (token && localStorage.getItem(TOKEN) === token) {
     localStorage.removeItem(TOKEN);
     localStorage.removeItem(USER);
   }
   authEpoch++;
+  notify();
+  document.title = '高考 Agent · 志愿研究室';
   watcher?.controller.abort();
   watcher = null;
-  account = null;
+  account = signedInToken = null;
   $('dev-panel').hidden = true;
   $('dev-panel').open = false;
   $('dev-run').replaceChildren();
@@ -154,7 +181,8 @@ function clearAccount(token, stripSession = false) {
   showingArchive = false;
   knowledge = {profile: {}, memories: []};
   coverage = [];
-  historyQuery = currentArtifact = null;
+  historyContext = currentArtifact = null;
+  resetHistory();
   comparison.clear();
   renderComparison();
   $('workspace').hidden = $('loading').hidden = $('logout').hidden = $('account-name').hidden = true;
@@ -162,17 +190,23 @@ function clearAccount(token, stripSession = false) {
   $('model-select').replaceChildren();
   $('auth').hidden = false;
   $('account-name').textContent = '';
-  $('session-search').value = $('message').value = '';
+  $('account-name').removeAttribute('title');
+  delete $('account-name').dataset.initial;
+  $('session-search').value = $('message').value = $('username').value = '';
+  $('conversation-title').textContent = '新对话';
+  feedback('session-context');
+  $('memory-summary').textContent = $('coverage').textContent = '';
   $('profile-form').reset();
   closePanel('sidebar');
   closePanel('inspector');
   $('session-form').reset();
-  $('history-form').reset();
-  for (const id of ['messages', 'sessions', 'memories', 'artifact-content', 'history-results', 'confirmations']) $(id).replaceChildren();
+  for (const id of ['messages', 'sessions', 'memories', 'artifact-content', 'history-results', 'confirmations',
+    'profile-summary', 'profile-extra', 'last-plan', 'choice-body', 'adjust-fields', 'confirmation-text', 'version-comparison']) $(id).replaceChildren();
   document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
   setAuthMode('login');
   $('plan-page').hidden = $('plans-home').hidden = true;
   $('plan-library').replaceChildren();
+  $('print-plan-page')?.remove();
   $('artifact-title').textContent = '我的志愿方案';
   $('back-to-chat').href = '/';
   if (stripSession) history.replaceState(null, '', location.pathname);
@@ -181,14 +215,39 @@ function clearAccount(token, stripSession = false) {
 function setAuthMode(mode) {
   authMode = mode;
   const register = mode === 'register';
-  $('auth-title').textContent = register ? '创建账号' : '登录志愿研究室';
-  $('auth-submit').textContent = register ? '创建并登录' : '登录';
+  $('auth-title').textContent = register ? '创建账号' : formLogin ? '登录后开始填表' : '登录志愿研究室';
+  $('auth-subtitle').textContent = register ? '保存你的考生条件、对话和每版志愿方案' :
+    formLogin ? '使用同一个账号管理填报信息与志愿方案' : '登录后可随时查看对话和志愿方案';
+  iconLabel($('auth-submit'), 'arrow', register ? '创建并登录' : '登录');
+  $('auth-switch-text').textContent = register ? '已有账号？' : '还没有账号？';
   $('auth-switch').textContent = register ? '返回登录' : '创建账号';
+  $('password').placeholder = register ? '设置 8–32 位密码' : '请输入密码';
   $('password').autocomplete = register ? 'new-password' : 'current-password';
   $('password').value = $('password-confirm').value = '';
-  $('password-confirm').hidden = $('password-confirm-label').hidden = $('auth-rules').hidden = !register;
+  $('auth-again').hidden = $('auth-rules').hidden = !register;
+  for (const control of document.querySelectorAll('[data-password]')) passwordVisibility(control, false);
   $('password-confirm').required = register;
+  checkCredentials();
   feedback('auth-error');
+}
+
+function passwordVisibility(control, visible) {
+  const input = $(control.dataset.password);
+  input.type = visible ? 'text' : 'password';
+  control.setAttribute('aria-label', (visible ? '隐藏' : '显示') + (input.id === 'password' ? '密码' : '确认密码'));
+  control.replaceChildren(icon(visible ? 'eye-off' : 'eye'));
+}
+
+function checkCredentials() {
+  const username = $('username').value.trim(), password = $('password').value;
+  const validUser = /^[A-Za-z0-9_]{3,20}$/.test(username);
+  const validPassword = /^(?=.*[A-Za-z])(?=.*\d)\S{8,32}$/u.test(password);
+  $('username-rule').classList.toggle('valid', validUser);
+  $('password-rule').classList.toggle('valid', validPassword);
+  if (authMode !== 'register') return true;
+  if (!validUser) return 'username';
+  if (!validPassword) return 'password';
+  return true;
 }
 
 async function authenticate(event) {
@@ -196,12 +255,19 @@ async function authenticate(event) {
   if (authPending) return;
   const username = $('username').value.trim();
   const password = $('password').value;
+  const credentials = checkCredentials();
+  if (credentials !== true) {
+    feedback('auth-error', $(credentials + '-rule').textContent + '。');
+    $(credentials).focus();
+    return;
+  }
   if (authMode === 'register' && password !== $('password-confirm').value) {
     feedback('auth-error', '两次输入的密码不一致。');
     $('password-confirm').focus();
     return;
   }
   authPending = true;
+  $('auth-submit').setAttribute('aria-busy', 'true');
   $('auth-submit').disabled = $('auth-switch').disabled = true;
   feedback('auth-error');
   notify();
@@ -215,6 +281,7 @@ async function authenticate(event) {
     if (error.name !== 'AbortError') feedback('auth-error', error.message);
   } finally {
     authPending = false;
+    $('auth-submit').removeAttribute('aria-busy');
     $('auth-submit').disabled = $('auth-switch').disabled = false;
   }
 }
@@ -223,13 +290,27 @@ function renderSessions() {
   const search = $('session-search').value.trim().toLocaleLowerCase();
   const visible = sessions.filter(session => session.archived === showingArchive && (session.title || '新对话').toLocaleLowerCase().includes(search));
   $('show-archive').setAttribute('aria-pressed', showingArchive);
-  $('show-archive').textContent = showingArchive ? '返回对话' : '归档';
+  iconLabel($('show-archive'), showingArchive ? 'back' : 'archive', showingArchive ? '返回' : '归档');
+  $('show-archive').title = showingArchive ? '返回最近对话' : '查看已归档的对话';
+  $('archive-hint').hidden = !showingArchive;
+  $('session-heading').textContent = showingArchive ? '已归档' : '最近对话';
   $('sessions').replaceChildren();
-  if (!visible.length) $('sessions').append(element('p', search ? '没有匹配的对话' : showingArchive ? '暂无归档' : '暂无对话', 'empty'));
+  if (!visible.length) {
+    const empty = element('div', null, 'empty');
+    empty.append(icon(search ? 'search' : showingArchive ? 'archive' : 'chat'),
+      element('p', search ? '没有匹配的对话' : showingArchive ? '暂无归档' : '对话记录会保存在这里'));
+    if (search) empty.append(button('清空搜索', () => {
+      $('session-search').value = '';
+      renderSessions();
+      $('session-search').focus();
+    }));
+    $('sessions').append(empty);
+  }
   for (const session of visible) {
     const title = session.title || '新对话';
     const item = button(title, () => selectSession(session.id).catch(handleError), 'session-item');
-    item.title = title;
+    item.title = title + (session.updated_at ? ' · ' + new Date(session.updated_at * 1000).toLocaleString('zh-CN') : '');
+    item.prepend(icon('chat'));
     if (session.running || activeRun?.session_id === session.id) {
       item.prepend(element('span', '● ', 'run-dot'));
       item.setAttribute('aria-label', title + '，研究中');
@@ -269,6 +350,63 @@ async function loadModels(epoch) {
   picker.value = [saved, default_provider].find(provider => enabled.some(model => model.provider === provider)) ||
     enabled[0]?.provider || default_provider;
 }
+
+const personalEndpoint = '/settings/deepseek';
+const settingsSubmit = $('settings-form').querySelector('[type=submit]');
+$('settings-dialog').addEventListener('close', () => $('personal-key').value = '');
+$('open-settings').addEventListener('click', async () => {
+  const dialog = $('settings-dialog');
+  $('settings-form').reset();
+  feedback('settings-error');
+  $('settings-status').textContent = '正在读取配置…';
+  $('delete-key').hidden = true;
+  settingsSubmit.disabled = true;
+  dialog.showModal();
+  try {
+    const {model, persistent} = await api(personalEndpoint);
+    if (!dialog.open) return;
+    $('personal-model').value = model || 'deepseek-v4-pro';
+    $('delete-key').hidden = !model;
+    $('personal-key').placeholder = model ? '重新输入密钥以更新配置' : '粘贴以 sk- 开头的密钥';
+    $('settings-status').textContent = (model ? '当前账号已配置。' : '当前账号未配置。') +
+      (persistent ? '密钥由 Windows 加密保存在本机。' : '密钥仅在本次服务运行期间有效。');
+    settingsSubmit.disabled = false;
+  } catch (error) {
+    if (error.name !== 'AbortError') feedback('settings-error', error.message);
+  }
+});
+
+async function updatePersonalModel(remove) {
+  const epoch = authEpoch;
+  const field = $('personal-key');
+  const options = remove ? {method: 'DELETE'} :
+    {method: 'PUT', body: {model: $('personal-model').value, api_key: field.value.trim()}};
+  field.value = '';
+  settingsSubmit.disabled = $('delete-key').disabled = true;
+  feedback('settings-error');
+  try {
+    await api(personalEndpoint, options);
+    if (!remove) localStorage.setItem(key('model', null), 'deepseek');
+    else if (localStorage.getItem(key('model', null)) === 'deepseek') localStorage.removeItem(key('model', null));
+    await loadModels(epoch);
+    if (epoch !== authEpoch) return;
+    renderControls();
+    $('settings-dialog').close();
+    notify(remove ? '已移除个人密钥。' : '已保存并选用 DeepSeek，首次发送时验证密钥。');
+  } catch (error) {
+    if (epoch === authEpoch) feedback('settings-error', error.message);
+  } finally {
+    settingsSubmit.disabled = $('delete-key').disabled = false;
+  }
+}
+
+$('settings-form').addEventListener('submit', event => {
+  event.preventDefault();
+  updatePersonalModel(false);
+});
+$('delete-key').addEventListener('click', () => {
+  if (confirm('确定移除此账号保存的 DeepSeek 密钥吗？')) updatePersonalModel(true);
+});
 
 function setDraft(text) {
   $('message').value = text;
@@ -335,19 +473,27 @@ function renderControls() {
   $('conversation-title').textContent = session?.title || '新对话';
   $('conversation-title').title = $('conversation-title').textContent;
   feedback('task-status', status);
+  $('task-status').dataset.status = (run || previous)?.status || '';
   $('other-run').hidden = !activeRun || !!run;
   $('message-form').hidden = !!session?.archived;
   $('archived-composer').hidden = !session?.archived;
   picker.disabled = submitting || !!activeRun || !modelReady;
   picker.title = model?.textContent || '';
   $('send').disabled = !modelReady || submitting || !!activeRun || !$('message').value.trim() || (!!sid && !current);
-  $('send').textContent = submitting ? '正在提交…' : '发送 ↑';
+  $('send').setAttribute('aria-busy', String(submitting));
+  $('send').setAttribute('aria-label', submitting ? '正在提交' : '发送');
+  $('send').hidden = !!run;
   const reference = account && stored(key('history_candidate'));
   const hasReference = reference?.prompt && $('message').value.includes(reference.prompt);
-  $('composer-hint').textContent = run?.plan_stage ? '' : run ? '收到，您可以离开当前页面，您的记录会被保存' :
+  const value = $('message').value;
+  $('composer-hint').textContent = !modelReady ? '请在系统设置中配置模型' :
+    run ? '可以离开页面，进度会保留' :
     activeRun ? '研究结束后可发送，草稿会自动保存。' :
     hasReference ? (reference.plan && $('message').value.trim() === reference.prompt ? '为所选候选生成志愿方案' : '已关联所选历年录取候选') :
-    'Enter 发送 · Shift + Enter 换行';
+    value.length > 3500 ? value.length + ' / 4000' :
+    matchMedia('(pointer: coarse)').matches ? '' : 'Enter 发送 · Shift + Enter 换行';
+  $('composer-hint').classList.toggle('important', !modelReady || !!hasReference || value.length > 3500);
+  $('message').placeholder = session ? '继续提问，或告诉我想调整哪些志愿…' : '想读什么专业，想去哪里上大学？';
   $('edit-profile').disabled = !!activeRun;
   $('cancel').disabled = !run || !!run.cancel_requested || cancelling;
   $('cancel').hidden = !run;
@@ -367,22 +513,16 @@ function renderConversation(forceScroll = false) {
   const conversation = state?.conversation || [];
   const run = selectedRun();
   log.replaceChildren();
+  const welcomeVisible = !conversation.length && !run && (!sid || !!current) && !selectedSession()?.archived;
+  $('workspace').classList.toggle('starting', welcomeVisible);
+  $('start-tools').hidden = !welcomeVisible;
   if (!conversation.length && !run) {
-    const welcome = element('div', null, 'welcome');
-    welcome.append(element('h2', sid && !current ? '正在读取对话…' : '今天想研究什么？'));
-    if (!sid || current) {
-      welcome.append(element('p', '可以先聊兴趣和方向。有了目标院校或专业，也可以直接查历年录取。'));
-      const suggestions = element('div', null, 'suggestions');
-      for (const [label, prompt] of [
-        ['探索专业方向', '我还没有明确的专业方向，可以从我的兴趣开始问我吗？'],
-        ['比较两个专业', '计算机和电子信息在课程、就业方向和适合的人群上有什么区别？'],
-        ['研究志愿方案', '请根据我的考生条件研究志愿方案，并列出还需要核实的资格和招生计划。'],
-      ]) suggestions.append(button(label, () => {
-        if (appendDraft(prompt)) $('message').focus();
-      }, 'secondary'));
-      welcome.append(suggestions);
-    }
-    log.append(welcome);
+    if (welcomeVisible) {
+      const welcome = element('div', null, 'welcome');
+      welcome.append(element('h2', '今天想了解什么？'),
+        element('p', '从兴趣聊起，或用省位次找合适的大学。'));
+      log.append(welcome);
+    } else log.append(element('p', current ? '这段对话还没有消息。' : '正在读取对话…', 'empty'));
   }
   const reportsByRun = new Map();
   const artifacts = Object.values(state?.artifacts || {});
@@ -414,6 +554,12 @@ function renderConversation(forceScroll = false) {
       const plan = state.artifacts?.[message.artifact_id] || plansByRun.get(message.run_id);
       if (plan?.rows) {
         log.append(planMessage(plan));
+        continue;
+      }
+      if (messageRun?.plan_stage === 'generation' && messageRun.status === 'failed' && messageRun.id !== latest?.id) {
+        const past = element('details', null, 'past-attempt');
+        past.append(element('summary', '查看上次制表未完成的原因'), element('p', message.content));
+        log.append(past);
         continue;
       }
       if ((messageRun?.status === 'waiting' && messageRun.result?.confirmation_id) ||
@@ -453,11 +599,27 @@ function renderConversation(forceScroll = false) {
     log.append(actions);
   }
   renderConfirmations(state);
+  const shortcuts = $('last-plan');
+  shortcuts.replaceChildren();
+  shortcuts.hidden = !plans.length;
+  if (plans.length) {
+    const plan = state.artifacts[state.plans?.at(-1)] || plans.at(-1);
+    const link = planLink(plan);
+    iconLabel(link, 'arrow', '查看第 ' + (plan.plan_version || 1) + ' 版');
+    shortcuts.append(iconLabel(element('h2'), 'file', '本次对话的方案'), link);
+  }
   $('plans-home').href = sid ? '/plans?from=' + encodeURIComponent(sid) : '/plans';
   renderProfileSummary();
   renderControls();
   syncDevPanel();
-  log.scrollTop = forceScroll || nearBottom ? log.scrollHeight : oldTop;
+  log.scrollTop = welcomeVisible ? 0 : forceScroll || nearBottom ? log.scrollHeight : oldTop;
+  updateJumpControl();
+}
+
+function updateJumpControl() {
+  const log = $('messages');
+  $('to-latest').hidden = $('workspace').classList.contains('starting') ||
+    log.scrollHeight - log.scrollTop - log.clientHeight < 100;
 }
 
 function terminalReply(run, message) {
@@ -488,7 +650,8 @@ function renderStreamReply(stream) {
 function messageNode(role, text, reveal = null) {
   const row = element('article', null, 'message ' + (role === 'user' ? 'user' : 'assistant'));
   const label = element('div', null, 'message-label');
-  label.append(element('strong', role === 'user' ? '你' : '志愿研究助手'), button('复制', () => copy(text).catch(handleError)));
+  label.append(element('strong', role === 'user' ? '你' : '志愿研究助手'),
+    iconLabel(button('', () => copy(text).catch(handleError)), 'copy', '复制'));
   row.append(label);
   const content = element('div', null, 'message-text');
   if (role === 'user') content.textContent = text;
@@ -619,7 +782,8 @@ function renderAnswer(container, text, streaming = false) {
 function renderConfirmations(state) {
   const container = $('confirmations');
   container.replaceChildren();
-  const entries = Object.entries(state?.pending || {}).filter(([, item]) => item.profile_version === state.profile_version);
+  const entries = Object.entries(state?.pending || {}).filter(([, item]) => item.profile_version === state.profile_version
+    && (!('base_plan_id' in item) || item.base_plan_id === (state.plans?.at(-1) || null)));
   container.hidden = !entries.length || !!selectedSession()?.archived;
   for (const [id, item] of entries) {
     const original = item.kind === 'hard' ? `记录${FIELDS[item.field] || item.field}：${item.value}` : item.text;
@@ -629,9 +793,22 @@ function renderConfirmations(state) {
     body.tabIndex = 0;
     const actions = element('div', null, 'actions');
     const retry = item.retry_after_provider_error;
-    actions.append(button(retry ? '按原范围重试' : '确认并继续', () => send('确认：' + original, [id]).catch(handleError), 'primary'),
+    actions.append(button(retry ? '按原范围重试' : '确认并继续', () => send(item.edit ? '确认修改第 ' + (state.artifacts[item.base_plan_id]?.plan_version || 1) + ' 版志愿方案' : '确认：' + original, [id]).catch(handleError), 'primary'),
       button('略过', () => dismissConfirmation(id).catch(handleError)));
-    card.append(element('strong', retry ? '志愿方案尚未生成，可重试原范围' : item.kind === 'plan' ? '制表请求' : '待你确认'), body, actions);
+    const title = retry ? '志愿方案尚未生成，可重试原范围' : item.edit ? '修改预览' : item.kind === 'plan' ? '制表请求' : '待你确认';
+    const heading = element('div', null, 'section-top');
+    heading.append(element('strong', title));
+    if (description.length > 70 || description.split('\n').length > 2) {
+      const expand = button('展开全文', () => {
+        $('confirmation-title').textContent = title;
+        $('confirmation-text').textContent = description;
+        $('confirmation-dialog').showModal();
+        $('confirmation-dialog').scrollTop = 0;
+      });
+      expand.setAttribute('aria-haspopup', 'dialog');
+      heading.append(expand);
+    }
+    card.append(heading, body, actions);
     container.append(card);
   }
 }
@@ -750,8 +927,8 @@ function renderRunActivity() {
   const run = selectedRun();
   const stream = watcher?.id === run?.id ? watcher : null;
   let line = $('run-activity');
-  const label = !run ? '' : run.cancel_requested ? '正在停止…' : run.plan_stage ? '' :
-    stream?.connected === false ? '正在重新连接…' :
+  const label = !run ? '' : run.cancel_requested ? '正在停止…' : stream?.connected === false ? '正在重新连接…' :
+    run.plan_stage ? stream?.planActivity || (run.plan_stage === 'generation' ? '正在核对候选和报考条件…' : '正在整理制表范围…') :
     stream?.reply ? '' : run.status === 'queued' ? '已提交，等待执行…' : '思考中…';
   if (!label) {
     line?.remove();
@@ -937,6 +1114,13 @@ async function readEvents(stream) {
           stream.reply = '';
           renderStreamReply(stream);
         }
+        if (event.kind === 'progress' && activeRun?.plan_stage === 'generation') {
+          if (event.data.name === 'prepare_portfolio' && event.data.ok) {
+            stream.planActivity = '正在比较学校和专业，编排志愿顺序…';
+          } else if (event.data.name === 'submit_plan' && stream.planActivity) {
+            stream.planActivity = event.data.ok ? '校验通过，正在读取志愿方案…' : '正在根据审核意见调整志愿方案…';
+          }
+        }
         if (event.kind === 'progress' && ['submit_plan', 'submit_report'].includes(event.data.name) && event.data.ok
             && selectedRun()?.id === stream.id) await refreshSession();
         if (event.kind === 'reply_delta') {
@@ -1039,11 +1223,12 @@ function makeTable(headings, rows, caption, renderCell) {
 
 function historyTable(rows) {
   return makeTable(['年份', '最低位次', '最低分', '录取人数'],
-    rows.map(row => [row.year, row.min_rank, row.min_score, row.enrollment_count]), '历史录取记录');
+    rows.map(row => [row.year, row.min_rank?.toLocaleString('zh-CN'), row.min_score, row.enrollment_count]), '历史录取记录');
 }
 
 function appendDraft(prompt) {
-  const draft = [$('message').value.trimEnd(), prompt].filter(Boolean).join('\n');
+  const currentText = $('message').value.trimEnd();
+  const draft = currentText.endsWith(prompt) ? currentText : [currentText, prompt].filter(Boolean).join('\n');
   if (draft.length > $('message').maxLength) {
     const dialog = document.querySelector('dialog[open]');
     if (dialog) {
@@ -1089,15 +1274,28 @@ function profileSummary(profile) {
 function renderProfileSummary() {
   const summary = profileSummary(knowledge.profile);
   const imported = current?.state.uses_account_profile === false;
-  feedback('session-context', imported ? `此对话使用导入的画像 · ${profileSummary(current.state.profile)}` : '');
-  $('profile-summary').textContent = summary || '可以先聊专业。保存考生条件后，可以对照省位次和选科。';
+  feedback('session-context', imported ? `本次对话使用表单中的考生条件 · ${profileSummary(current.state.profile)}` : '');
+  const accountInfo = knowledge.profile?.basic_info;
+  $('profile-summary').textContent = summary || '填写省份、科类和省位次，按你的条件对照往年录取。';
+  $('edit-profile').textContent = summary ? '编辑' : '填写';
+  $('profile-extra').replaceChildren();
+  const subjects = accountInfo?.selected_subjects || [];
+  if (subjects.length) {
+    for (const subject of subjects) $('profile-extra').append(element('span', subject, 'subject-tag'));
+  }
+  const cities = knowledge.profile?.constraints?.preferred_cities || [];
+  if (cities.length) $('profile-extra').append(iconLabel(element('p', '', 'subtle'), 'pin', cities.join('、')));
   const basic = (imported ? current.state.profile : knowledge.profile)?.basic_info;
-  const scope = basic?.province ? coverage.filter(item => item.province === basic.province && item.subject_type === basic.subject_type) : coverage;
+  const scope = basic?.province ? coverage.filter(item => item.province === basic.province &&
+    (!basic.subject_type || item.subject_type === basic.subject_type)) : coverage;
   const regions = [...new Set(scope.map(item => item.province))];
   const years = [...new Set(scope.flatMap(item => item.years))].sort((a, b) => a - b);
-  feedback('coverage', years.length ? `历年录取库 · ${regions.join('、')} · ${years.join('、')}` :
+  const dates = years.length > 1 && years.at(-1) - years[0] === years.length - 1
+    ? years[0] + '–' + years.at(-1) : years.join('、');
+  feedback('coverage', years.length ? regions.join('、') + ' · ' + dates + ' 年' :
     basic?.province ? '录取库暂无该省份与科类的记录。' : '录取库暂无已导入的记录。');
-  $('memory-summary').textContent = knowledge.memories.length ? `${knowledge.memories.length} 条偏好，可更正或删除。` : '暂无已记录的偏好。';
+  $('memory-summary').textContent = knowledge.memories.length ? `已记录 ${knowledge.memories.length} 条偏好，可更正或删除。` :
+    '在对话中提到的兴趣和偏好，可在这里查看和修改。';
 }
 
 async function loadKnowledge() {
@@ -1112,11 +1310,11 @@ async function loadKnowledge() {
 async function loadCoverage() {
   const data = await api('/coverage');
   coverage = data.admissions;
-  $('province-list').replaceChildren(...[...new Set(coverage.map(item => item.province))].map(region => {
-    const option = element('option');
-    option.value = region;
-    return option;
-  }));
+  const regions = [...new Set(coverage.map(item => item.province))];
+  $('province-list').replaceChildren(...regions.map(region => new Option(region, region)));
+  const placeholder = new Option(regions.length ? '请选择省份' : '暂无录取数据', '');
+  placeholder.disabled = true;
+  $('history-form').elements.province.replaceChildren(placeholder, ...regions.map(region => new Option(region, region)));
   renderProfileSummary();
 }
 
@@ -1128,7 +1326,12 @@ function defaultYear() {
   return year + (month >= 9 ? 1 : 0);
 }
 
-function openProfile() {
+function missingPlanFields(basic = {}) {
+  return [['province', '招生省份'], ['target_year', '目标年份'], ['subject_type', '科类'], ['province_rank', '省位次']]
+    .filter(([key]) => !basic?.[key]).map(([, name]) => name);
+}
+
+function openProfile({planning = false} = {}) {
   const {basic_info: basic = {}, constraints = {}} = knowledge.profile;
   const fields = $('profile-form').elements;
   for (const name of ['province', 'subject_type', 'province_rank', 'gaokao_score']) fields[name].value = basic[name] ?? '';
@@ -1142,7 +1345,14 @@ function openProfile() {
     check.checked = (basic.selected_subjects || []).some(subject => subject.replace('思想政治', '政治') === check.value);
   }
   feedback('profile-error');
+  $('profile-dialog').dataset.planning = String(planning);
+  $('profile-help').textContent = planning ?
+    '志愿表请求已放入草稿。制表需要省份、年份、科类和省位次，可以在这里补齐，也可以回到对话说明。' :
+    current?.state.uses_account_profile === false ?
+    '当前对话使用分步填报的条件。这里的修改只应用于使用账号条件的对话。' :
+    '保存后，使用账号条件的对话会同步更新。省位次可以稍后补充。';
   $('profile-dialog').showModal();
+  $('profile-dialog').scrollTop = 0;
 }
 
 async function saveProfile(event) {
@@ -1156,6 +1366,7 @@ async function saveProfile(event) {
   const number = input => input.value === '' ? null : input.valueAsNumber;
   feedback('profile-error');
   submit.disabled = true;
+  submit.textContent = '保存中…';
   try {
     await api('/knowledge/profile', {method: 'PUT', body: {
       basic_info: {province: fields.province.value, subject_type: fields.subject_type.value || null,
@@ -1166,8 +1377,14 @@ async function saveProfile(event) {
         accept_sino_foreign: fields.accept_sino_foreign.checked},
     }});
     $('profile-dialog').close();
-    notify('考生条件已保存。');
+    closePanel('inspector');
+    const planning = $('profile-dialog').dataset.planning === 'true';
     await Promise.all([loadKnowledge(), refreshSession()]);
+    if (planning) {
+      const missing = missingPlanFields(knowledge.profile.basic_info);
+      notify(missing.length ? '还需在对话中补充' + missing.join('、') + '。' : '考生条件已保存，核对草稿后即可发送。');
+      $('message').focus();
+    } else notify('考生条件已保存。');
   } catch (error) {
     if (error.name !== 'AbortError') {
       if ($('profile-dialog').open) feedback('profile-error', error.message);
@@ -1175,6 +1392,7 @@ async function saveProfile(event) {
     }
   } finally {
     submit.disabled = false;
+    submit.textContent = '保存条件';
   }
 }
 
@@ -1261,32 +1479,88 @@ async function editSession(id, body) {
   }
 }
 
-function openHistory() {
-  const basic = current?.state.profile?.basic_info || knowledge.profile.basic_info || {};
-  const fields = $('history-form').elements;
-  if (!fields.province.value) fields.province.value = basic.province || coverage[0]?.province || '广东';
-  if (!historyQuery && basic.subject_type) fields.subject_type.value = basic.subject_type;
-  if (!historyQuery && basic.province === fields.province.value && basic.subject_type === fields.subject_type.value) {
+function historyProfile() {
+  return current?.state.uses_account_profile === false ? current.state.profile?.basic_info || {} : knowledge.profile.basic_info || {};
+}
+
+function setHistorySubjects(preferred) {
+  const {province, subject_type: subject} = $('history-form').elements;
+  const available = coverage.filter(item => item.province === province.value).map(item => item.subject_type);
+  const types = ['物理类', '历史类', '理科', '文科'].filter(type => available.includes(type));
+  subject.replaceChildren(...types.map(type => new Option(type, type)));
+  if (types.includes(preferred)) subject.value = preferred;
+  subject.disabled = !types.length;
+}
+
+function clearHistoryResults() {
+  historyRequest++;
+  historyQuery = null;
+  $('history-form').querySelector('[type=submit]').disabled = !coverage.length;
+  $('history-status').textContent = '';
+  $('history-results').replaceChildren();
+  $('history-next').hidden = $('history-prev').hidden = true;
+}
+
+function resetHistory() {
+  const form = $('history-form');
+  form.reset();
+  clearHistoryResults();
+  if (!account) return;
+  const basic = historyProfile();
+  const fields = form.elements;
+  const region = basic.province?.trim().replace(/省$/, '') || coverage[0]?.province;
+  fields.province.value = coverage.some(item => item.province === region) ? region : '';
+  setHistorySubjects(basic.subject_type);
+  if (basic.province && fields.province.value && basic.subject_type === fields.subject_type.value) {
     fields.near_rank.value = basic.province_rank ?? '';
   }
-  if (!fields.target_year.value) fields.target_year.value = basic.target_year ?? defaultYear();
+  fields.target_year.value = basic.target_year ?? defaultYear();
+  if (!fields.province.value) $('history-status').textContent = coverage.length
+    ? '当前考生省份暂无录取记录，请选择其他招生省份。' : '录取库暂无已导入的记录。';
+}
+
+function openHistory() {
+  const {province, subject_type, province_rank, target_year} = historyProfile();
+  const context = JSON.stringify([sid, province, subject_type, province_rank, target_year, selectedSession()?.archived]);
+  if (historyContext !== context) {
+    historyContext = context;
+    comparison.clear();
+    renderComparison();
+    resetHistory();
+  }
   $('history-dialog').querySelector('.draft-error')?.remove();
   $('history-dialog').showModal();
+  $('history-dialog').scrollTop = 0;
 }
 
 function renderComparison() {
   const items = [...comparison.values()];
-  $('history-comparison').hidden = items.length === 0;
+  $('history-comparison').hidden = $('go-comparison').hidden = items.length === 0;
+  $('go-comparison').textContent = '查看对照 ' + items.length + '/3';
   $('comparison-count').textContent = `对照候选（${items.length}/3）`;
   const years = [...new Set(items.flatMap(item => item.admission_history.map(row => row.year)))].sort((a, b) => b - a);
   const titles = items.map(item => `${item.university_name} · ${item.major_name}\n${item.province} · ${item.subject_type} · ${item.enrollment_type}`);
   const values = years.map(year => [year, ...items.map(item => {
     const row = item.admission_history.find(entry => entry.year === year);
-    return row ? `位次 ${row.min_rank ?? '未提供'} / 分数 ${row.min_score ?? '未提供'}` : '无该年记录';
+    return row ? `位次 ${row.min_rank?.toLocaleString('zh-CN') ?? '未提供'} / 分数 ${row.min_score ?? '未提供'}` : '无该年记录';
   })]);
   const container = $('comparison-table');
   container.replaceChildren();
-  if (items.length) container.append(makeTable(['年份', ...titles], values, '历史录取候选对照'));
+  if (items.length) {
+    const wrap = makeTable(['年份', ...titles], values, '历史录取候选对照');
+    const actions = wrap.querySelector('table').createTFoot().insertRow();
+    actions.insertCell().textContent = '操作';
+    for (const item of items) {
+      const remove = button('移出', () => {
+        comparison.delete(String(item.candidate_id));
+        renderComparison();
+        $(comparison.size ? 'comparison-count' : 'history-status').focus();
+      });
+      remove.setAttribute('aria-label', '从对照移除' + item.university_name + '的' + item.major_name);
+      actions.insertCell().append(remove);
+    }
+    container.append(wrap);
+  }
   for (const control of $('history-results').querySelectorAll('[data-candidate]')) {
     const checked = comparison.has(control.dataset.candidate);
     control.setAttribute('aria-pressed', String(checked));
@@ -1312,13 +1586,18 @@ async function searchHistory(params, offset = 0) {
     $('history-status').textContent = !result.covered_years.length ? '录取库暂无该省份与科类的数据。' :
       params.near_rank && !result.rank_year ? '目标年份之前暂无可用于对照的位次记录。' :
       !result.total ? '未找到匹配记录，请调整关键词或清空对照省位次。' :
-      `共 ${result.total} 条候选 · 显示 ${offset + 1}–${offset + result.returned} · 覆盖 ${result.covered_years.join('、')} 年${rankBasis}`;
+      `${result.province} · ${params.subject_type} · 共 ${result.total} 条候选 · 显示 ${offset + 1}–${offset + result.returned} · 覆盖 ${result.covered_years.join('、')} 年${rankBasis}`;
     for (const candidate of result.candidates) {
       const card = element('section', null, 'source-card');
       const name = `${candidate.university_name} · ${candidate.major_name}`;
       card.append(element('h3', name), element('p', [candidate.city, candidate.subject_type, candidate.enrollment_type].filter(Boolean).join(' · '), 'subtle'));
       const rank = candidate.admission_history.find(row => row.year === result.rank_year)?.min_rank;
-      if (rank) card.append(element('p', `${result.rank_year} 年最低位次与输入位次相差 ${Math.abs(rank - Number(params.near_rank)).toLocaleString('zh-CN')} 名`, 'subtle'));
+      if (rank && params.near_rank) {
+        const gap = rank - Number(params.near_rank);
+        const comparison = gap === 0 ? '与该专业最低位次相同' :
+          '比该专业最低位次' + (gap > 0 ? '靠前 ' : '靠后 ') + Math.abs(gap).toLocaleString('zh-CN') + ' 名';
+        card.append(element('p', result.rank_year + ' 年 · 你的位次' + comparison, 'rank-comparison'));
+      }
       card.append(historyTable(candidate.admission_history));
       function attachHistory(plan) {
         const label = `${candidate.university_name}的${candidate.major_name}（${candidate.subject_type}，${candidate.enrollment_type}）`;
@@ -1328,6 +1607,8 @@ async function searchHistory(params, offset = 0) {
         localStorage.setItem(key('history_candidate'), JSON.stringify({id: candidate.candidate_id, prompt, plan}));
         renderControls();
         $('history-dialog').close();
+        closePanel('sidebar');
+        closePanel('inspector');
         $('message').focus();
       }
       const ask = button('放入对话', () => attachHistory(false), 'secondary');
@@ -1349,6 +1630,10 @@ async function searchHistory(params, offset = 0) {
     renderComparison();
     $('history-prev').hidden = offset === 0;
     $('history-next').hidden = result.next_offset == null;
+    if ($('history-dialog').open) {
+      $('history-status').scrollIntoView({block: 'start'});
+      $('history-status').focus({preventScroll: true});
+    }
   } catch (error) {
     if (index === historyRequest && error.name !== 'AbortError') $('history-status').textContent = error.message;
   } finally {
@@ -1360,13 +1645,17 @@ function closePanel(id) {
   $(id).classList.remove('mobile-open');
   $(id === 'sidebar' ? 'toggle-sessions' : 'toggle-details').setAttribute('aria-expanded', 'false');
   if (id === 'inspector' && $('toggle-details').getClientRects().length) $('dev-panel').open = false;
+  const visible = !!document.querySelector('.mobile-open');
+  $('panel-shade').hidden = !visible;
+  document.querySelector('.conversation').inert = visible;
 }
 
 function togglePanel(id, control) {
-  const isOpen = $(id).classList.toggle('mobile-open');
-  $(control).setAttribute('aria-expanded', String(isOpen));
-  if (isOpen) closePanel(id === 'sidebar' ? 'inspector' : 'sidebar');
-  else if (id === 'inspector') $('dev-panel').open = false;
+  if ($(id).classList.contains('mobile-open')) return closePanel(id);
+  $(id).classList.add('mobile-open');
+  $(control).setAttribute('aria-expanded', 'true');
+  closePanel(id === 'sidebar' ? 'inspector' : 'sidebar');
+  $(id).querySelector('button:not(:disabled)')?.focus();
 }
 
 async function start() {
@@ -1383,6 +1672,11 @@ async function start() {
   try {
     const me = await request('/api/v1/auth/me');
     account = me.data.user;
+    signedInToken = token;
+    localStorage.setItem(USER, JSON.stringify(account));
+    if (formLogin) return location.replace('/form?start=1');
+    $('account-name').dataset.initial = account.username[0].toUpperCase();
+    $('account-name').title = account.username;
     if (location.pathname === '/plans') {
       await openPlanLibrary();
       if (epoch !== authEpoch) return;
@@ -1412,7 +1706,7 @@ async function start() {
         if (error.status !== 404) throw error;
         changeUrl(null, true, true);
         localStorage.removeItem(importKey);
-        notify('当前账号无法打开该画像。');
+        notify('当前账号无法打开这份填报信息。');
       }
     }
     const saved = localStorage.getItem(key('session', null));
@@ -1421,8 +1715,22 @@ async function start() {
     const preferred = exists(requested) ? requested : exists(saved) ? saved :
       saved === '' ? null : activeRun?.session_id || sessions.find(item => !item.archived)?.id || null;
     await selectSession(preferred, {replace: true});
+    if (epoch !== authEpoch) return;
     $('loading').hidden = true;
     $('workspace').hidden = $('conversation-head').hidden = $('plans-home').hidden = $('logout').hidden = $('account-name').hidden = false;
+    if (requested && requested === preferred && $('message').value && query.get('draft') === '1') {
+      const url = new URL(location.href);
+      url.searchParams.delete('draft');
+      history.replaceState(null, '', url);
+      $('message').focus();
+      $('message').setSelectionRange($('message').value.length, $('message').value.length);
+      notify('已放入草稿，核对后再发送。');
+    }
+    requestAnimationFrame(() => {
+      if (!current || $('workspace').hidden) return;
+      $('messages').scrollTop = $('messages').scrollHeight;
+      updateJumpControl();
+    });
   } catch (error) {
     if (epoch !== authEpoch) {
       if (error.message === '登录已失效，请重新登录。') notify(error.message);
@@ -1433,6 +1741,32 @@ async function start() {
   }
 }
 
+for (const control of document.querySelectorAll('[data-icon]')) control.prepend(icon(control.dataset.icon));
+for (const control of document.querySelectorAll('[data-password]')) {
+  control.addEventListener('click', () => passwordVisibility(control, $(control.dataset.password).type === 'password'));
+}
+for (const [symbol, label, description, prompt] of [
+  ['compass', '探索专业方向', '从兴趣和擅长的科目入手', '我还没有明确的专业方向，可以从我的兴趣开始问我吗？'],
+  ['compare', '比较两个专业', '了解课程和就业差异', '计算机和电子信息在课程、就业方向和适合的人群上有什么区别？'],
+  ['file', '生成志愿表', '按位次和偏好选择院校', '请根据我的考生条件和偏好生成一份志愿表，并列出还需要核实的资格和招生计划。'],
+]) {
+  const control = button('', () => {
+    if (!appendDraft(prompt)) return;
+    if (symbol === 'file' && !activeRun && current?.state.uses_account_profile !== false &&
+        missingPlanFields(knowledge.profile.basic_info).length) {
+      openProfile({planning: true});
+    } else $('message').focus();
+  }, 'suggestion');
+  control.append(icon(symbol), element('strong', label), element('span', description), icon('out'));
+  $('start-tools').append(control);
+}
+if (!/Mac|iPad|iPhone/.test(navigator.platform)) document.querySelector('.session-search kbd').textContent = 'Ctrl K';
+if (formLogin) {
+  const link = document.querySelector('.header-legacy');
+  link.href = '/';
+  link.removeAttribute('aria-label');
+  iconLabel(link, 'back', '返回研究室');
+}
 for (const name of SUBJECTS) {
   const label = element('label', null, 'check');
   const check = element('input');
@@ -1443,10 +1777,20 @@ for (const name of SUBJECTS) {
 }
 
 document.querySelectorAll('[data-close]').forEach(control => {
+  control.classList.add('icon-button');
+  control.setAttribute('aria-label', '关闭');
+  control.replaceChildren(icon('close'));
   control.addEventListener('click', () => control.closest('dialog').close());
 });
+$('auth-form').addEventListener('input', () => {
+  checkCredentials();
+  feedback('auth-error');
+});
 $('auth-form').addEventListener('submit', authenticate);
-$('auth-switch').addEventListener('click', () => setAuthMode(authMode === 'login' ? 'register' : 'login'));
+$('auth-switch').addEventListener('click', () => {
+  setAuthMode(authMode === 'login' ? 'register' : 'login');
+  $('username').focus();
+});
 $('dev-panel').addEventListener('toggle', () => {
   if ($('dev-panel').open) syncDevPanel();
   else resetDevTrace();
@@ -1483,6 +1827,35 @@ $('archive-session').addEventListener('click', () => {
 $('restore-session').addEventListener('click', () => editSession(sid, {archived: false}));
 $('toggle-sessions').addEventListener('click', () => togglePanel('sidebar', 'toggle-sessions'));
 $('toggle-details').addEventListener('click', () => togglePanel('inspector', 'toggle-details'));
+function dismissPanel() {
+  const open = document.querySelector('.mobile-open');
+  if (!open) return;
+  closePanel(open.id);
+  $(open.id === 'sidebar' ? 'toggle-sessions' : 'toggle-details').focus();
+}
+$('panel-shade').addEventListener('click', dismissPanel);
+matchMedia('(max-width: 820px)').addEventListener('change', () => {
+  closePanel('sidebar');
+  closePanel('inspector');
+});
+document.addEventListener('keydown', event => {
+  if ($('workspace').hidden || document.querySelector('dialog[open]')) return;
+  if (event.key === 'Escape') dismissPanel();
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+    event.preventDefault();
+    if (matchMedia('(max-width: 820px)').matches && !$('sidebar').classList.contains('mobile-open')) {
+      togglePanel('sidebar', 'toggle-sessions');
+    }
+    $('session-search').focus();
+    $('session-search').select();
+  }
+});
+$('to-latest').addEventListener('click', () => {
+  $('messages').scrollTop = $('messages').scrollHeight;
+  $('message').focus({preventScroll: true});
+});
+$('messages').addEventListener('scroll', updateJumpControl, {passive: true});
+new ResizeObserver(updateJumpControl).observe($('messages'));
 $('go-to-run').addEventListener('click', () => selectSession(activeRun?.session_id || null).catch(handleError));
 $('message').addEventListener('input', () => setDraft($('message').value));
 $('model-select').addEventListener('change', event => {
@@ -1504,29 +1877,52 @@ $('edit-profile').addEventListener('click', openProfile);
 $('profile-form').addEventListener('submit', saveProfile);
 $('open-memory').addEventListener('click', () => { renderMemories(); $('memory-dialog').showModal(); });
 $('export-artifact').addEventListener('click', exportArtifact);
-for (const id of ['history-open', 'mobile-history']) $(id).addEventListener('click', openHistory);
+$('adjust-form').addEventListener('submit', draftAdjustment);
+for (const id of ['history-open', 'mobile-history', 'side-history']) $(id).addEventListener('click', openHistory);
+$('history-reset').addEventListener('click', resetHistory);
 $('history-form').addEventListener('submit', event => {
   event.preventDefault();
   searchHistory(Object.fromEntries(new FormData(event.currentTarget)));
 });
 for (const name of ['province', 'subject_type']) {
   $('history-form').elements[name].addEventListener('change', () => {
-    $('history-form').elements.near_rank.value = '';
+    const fields = $('history-form').elements;
+    if (name === 'province') setHistorySubjects(fields.subject_type.value);
+    fields.near_rank.value = '';
+    clearHistoryResults();
   });
 }
 $('history-prev').addEventListener('click', () => searchHistory(historyQuery.params, Math.max(0, historyQuery.offset - 10)));
 $('history-next').addEventListener('click', () => searchHistory(historyQuery.params, historyQuery.next));
-$('clear-comparison').addEventListener('click', () => { comparison.clear(); renderComparison(); });
+$('go-comparison').addEventListener('click', () => {
+  $('history-comparison').open = true;
+  $('history-comparison').scrollIntoView({block: 'start'});
+  $('comparison-count').focus({preventScroll: true});
+});
+$('clear-comparison').addEventListener('click', () => {
+  comparison.clear();
+  renderComparison();
+  $('history-status').focus();
+});
 window.addEventListener('popstate', () => {
   if (!account || location.pathname === '/plans') return;
   const id = new URL(location.href).searchParams.get('session');
   selectSession(sessions.some(session => session.id === id) ? id : null, {writeUrl: false}).catch(handleError);
 });
+function syncAccount() {
+  if (localStorage.getItem(TOKEN) === signedInToken) return;
+  clearAccount(undefined, !!signedInToken);
+  start();
+}
 window.addEventListener('storage', event => {
-  if (event.key === TOKEN && event.oldValue !== event.newValue) {
-    clearAccount(undefined, !!event.oldValue);
-    start();
-  }
+  if (event.key === TOKEN || event.key === null) syncAccount();
+});
+window.addEventListener('pageshow', event => {
+  if (!event.persisted) return;
+  if (account && location.pathname === '/plans' && localStorage.getItem(TOKEN) === signedInToken) {
+    // A newly saved version may have made this one read-only while we were away.
+    location.reload();
+  } else syncAccount();
 });
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && account && !$('workspace').hidden) {

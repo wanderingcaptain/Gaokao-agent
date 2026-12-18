@@ -43,6 +43,8 @@ app.include_router(multi_agent.router)
 
 @app.exception_handler(RequestValidationError)
 async def validation_error(request: Request, exc: RequestValidationError):
+    if request.url.path.endswith("/settings/deepseek"):
+        return JSONResponse(status_code=422, content={"detail": "请选择支持的模型，并填写完整的 DeepSeek API Key。"})
     if request.url.path in {"/api/v1/auth/login", "/api/v1/auth/register"}:
         errors = [{"loc": error["loc"], "msg": error["msg"], "type": error["type"]}
                   for error in exc.errors()]

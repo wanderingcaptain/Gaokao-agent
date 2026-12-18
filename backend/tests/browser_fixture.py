@@ -9,6 +9,7 @@ from agents.runtime import MultiAgentRuntime
 from database.models import AdmissionRecord, SessionLocal, University
 from main import app
 from routers import multi_agent
+from services import agent_service
 from test_multi_agent import ScriptClient, SETTINGS
 
 
@@ -52,6 +53,22 @@ class BrowserRuntime(MultiAgentRuntime):
                 'reason': '匹配测试兴趣', 'tradeoffs': '资格待核实',
             }]}
 
+        # Exercise the same persistent generation and edit tools as the application.
+        # Only the model's tool calls are scripted here.
+        def portfolio():
+            pool = self.execution['portfolio_brief']['candidates']
+            selected = sorted((c for c in pool if c[1].startswith('示例理工大学')), key=lambda c: c[8])
+            return 'submit_plan', {
+                'strategy': '优先考虑计算机相关专业，按历史位次分层，保留不同城市的选择。',
+                'rows': [{'candidate_id': c[0], 'reason': f'{c[2]}符合专业方向。可结合{c[3]}的就读成本取舍。'}
+                         for c in selected],
+            }
+
+        pending = self.state['pending'].get(confirmed_ids[0], {}) if confirmed_ids else {}
+        if ('selection_scope' in pending and not pending.get('needs_research')) or 'edit' in pending:
+            self.client = ScriptClient([portfolio] if 'edit' not in pending else [])
+            return await super().run(text, confirmed_ids)
+
         research = [
             ('delegate_task', {'agent': 'admissions', 'goal': '查历史资料'}),
             ('query_candidates', {'major': '计算机', 'limit': 1}),
@@ -73,11 +90,22 @@ class BrowserRuntime(MultiAgentRuntime):
         elif text == '测试聊天表格':
             script = [TABLE_REPLY]
         elif text == '生成计算机类志愿表':
-            script = [('request_confirmation', {'text': '生成计算机类志愿表？'})]
+            script = [('request_confirmation', {'text': '生成计算机类志愿表？',
+                'candidate_ids': [1], 'needs_research': True})]
+        elif text == '只学计算机相关专业，生成志愿表':
+            script = [('request_confirmation', {'text': '计算机类志愿方案', 'majors': ['计算机类']})]
+        elif text.startswith('请把志愿表的第 2 项（') and text.endswith('移到第 3 项。'):
+            script = [('move_plan_choice', {'position': 2, 'new_position': 3})]
+        elif text.startswith('请从志愿表中删除第 50 项（'):
+            script = [('remove_plan_choices', {'positions': [50]})]
+        elif text == '请给志愿表增加示例理工大学50的软件工程专业。':
+            script = [('add_plan_choice', {'school': '示例理工大学50', 'major': '软件工程'})]
+        elif text == '为什么我的志愿表里没有临床医学专业？':
+            script = [('explain_plan_major', {'major': '临床医学'})]
         elif text == '测试长确认':
             description = '\n'.join(f'{i}．生成草案前需核对本科招生年份、考生省份、科类和选科。'
                                     for i in range(1, 15))
-            script = [('request_confirmation', {'text': description + '\n确认范围结束。'})]
+            script = [('request_confirmation', {'text': description + '\n确认范围结束。', 'needs_research': True})]
         else:
             script = [*research, '已完成院校调查。']
         prior_quota_failure = any('模型服务额度不足' in item['content'] for item in self.state['conversation'])
@@ -140,6 +168,8 @@ class QuotaClient(ScriptClient):
 
 
 multi_agent.MultiAgentRuntime = BrowserRuntime
+# Keep the legacy fallback path offline as well, even when the host has a live gateway.
+agent_service._async_client = lambda: QuotaClient([])
 
 
 @app.on_event('startup')
@@ -152,3 +182,21 @@ async def seed():
                 db.add(AdmissionRecord(university_id=str(index), university_name=school, major_name='计算机',
                     enrollment_type='普通类', province='广东', subject_type='物理类', year=year,
                     min_score=600, min_rank=20000 + index))
+        for subject in ('物理类', '历史类'):
+            db.add(AdmissionRecord(university_id='1', university_name='浏览器验收大学01', major_name='法学',
+                enrollment_type='普通类', province='辽宁', subject_type=subject, year=2025,
+                min_score=610, min_rank=1800))
+        # Keep this group outside the legacy 20,000-rank sample and its keyword lookup.
+        for i in range(50):
+            school = f'示例理工大学{i + 1:02d}'
+            uid = f'demo-{i + 1}'
+            city = ('广州市', '上海市', '北京市')[i % 3]
+            major = ('人工智能', '软件工程', '数据科学与大数据技术')[i % 3]
+            db.add(University(university_id=uid, name=school, province=('广东', '上海', '北京')[i % 3],
+                city=city, university_type='普通'))
+            reference = 9000 + 75 * i + (1000 if i > 40 else 0)
+            for year in (2024, 2025):
+                db.add(AdmissionRecord(university_id=uid, university_name=school, major_name=major,
+                    enrollment_type='普通类', province='广东', subject_type='物理类', year=year,
+                    min_score=635 - i // 3, min_rank=reference + (10 if year == 2024 else -10),
+                    enrollment_count=8))

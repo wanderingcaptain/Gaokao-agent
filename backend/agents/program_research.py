@@ -136,6 +136,9 @@ class ProgramResearchFlow:
         if self.authorized and history_ok and (self.execution['course_optional'] or course_ok):
             aid = self.execution['parallel_tasks'][tasks['admissions']]['result']['artifact_id']
             report = self.current_artifact(aid)
+            if self.full_plan_requested():
+                self.execution['research_report_id'] = aid
+                return await self.deliver_portfolio()
             scope = self.confirmed_candidate_sources()
             if not scope or all(report['candidate_sources'].get(cid) == sid for cid, sid in scope.items()):
                 self.delegation = await self.execute('coordinator', 'delegate_task', {

@@ -24,7 +24,6 @@ import csv
 import re
 from datetime import datetime
 from pathlib import Path
-from playwright.async_api import async_playwright
 
 # ──────────────────────────────────────────────
 # 配置：要抓取的院校 × 省份 × 年份列表
@@ -72,6 +71,10 @@ def parse_luqu_response(body: dict, university_name: str, province: str,
     records = []
     try:
         data_dict = body.get("data", {}) if isinstance(body, dict) else {}
+        if isinstance(data_dict, dict) and "major_scorelines" in data_dict:
+            filters = (("cur_province", province), ("cur_year", year), ("cur_genre", subject_type))
+            if any(str(data_dict.get(key) or "") != str(expected) for key, expected in filters):
+                return []
         
         # 1. 录取分数线 (pastyears_scorelines)
         if isinstance(data_dict, dict) and "pastyears_scorelines" in data_dict:
@@ -104,6 +107,8 @@ def parse_luqu_response(body: dict, university_name: str, province: str,
                 data_source = scorelines_data.get("data", {}).get("dataSource", [])
                 for item in data_source:
                     major_name = _get(item, ["major", "zymc", "专业名称"])
+                    if not major_name or str(item.get("year") or "") != str(year):
+                        continue
                     subtitle = _get(item, ["major_subtitle", "备注"]) or ""
                     
                     # 确定招生类型
@@ -355,6 +360,8 @@ async def _dom_fallback(page, university_name, province, year, batch, genre):
 # 主流程
 # ──────────────────────────────────────────────
 async def main():
+    from playwright.async_api import async_playwright
+
     all_records = []
 
     async with async_playwright() as p:

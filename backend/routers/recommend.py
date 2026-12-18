@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from database.models import RecommendationResult, User, UserProfile, get_db
 from services.auth_service import get_current_user, now_iso
+from services.personal_model import personal_settings
 from services.agent_service import run_recommendation_agent
 from services.profile_service import get_profile
 from services.rule_engine import run_rule_engine
@@ -102,7 +103,7 @@ async def _sse_stream(uuid: str, user_id: int, request: Request):
             yield fmt("error", {"message": "用户画像不存在，请重新填写信息"})
             return
 
-        async for event_dict in run_recommendation_agent(profile, db):
+        async for event_dict in run_recommendation_agent(profile, db, settings=personal_settings(db, user_id)):
             if await request.is_disconnected():
                 print(f"[Recommend] 用户已断开连接，停止 Agent 流 uuid={uuid}", flush=True)
                 return

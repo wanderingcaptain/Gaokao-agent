@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="42" height="42" fill="none" viewBox="0 0 42 42">
+  <defs>
+    <linearGradient id="wing" x1="8" x2="35" y1="17" y2="35" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#5699ff"/><stop offset=".86" stop-color="#214fdf"/>
+    </linearGradient>
+  </defs>
+  <path d="M2 15.1c-.8-.35-.74-1.52.1-1.76L39 2.96c.96-.26 1.75.62 1.38 1.56L27.53 37.3c-.34.87-1.51.97-2 .17L17 23.6 36 6.9 13.12 20.2z" fill="url(#wing)"/>
+  <path d="m13.12 20.2 22.95-13.4-19.1 16.8-1.75 9.27c-.12.69-1.15.6-1.21-.09z" fill="#1643c5"/>
+  <path d="m17 23.6 3.57 5.84-5.43 3.65z" fill="#63bdfa"/>
+  <path d="M2 15.1c-.8-.35-.74-1.52.1-1.76L39 2.96 13.12 20.2z" fill="#489afb"/>
+</svg>

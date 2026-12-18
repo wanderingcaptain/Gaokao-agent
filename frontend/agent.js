@@ -3,35 +3,58 @@
   let taskId = sessionStorage.getItem('gaokao_agent_task');
   let snapshot = null;
   let busy = false;
+  let unconfirmed = null;
   let pollTimer = null;
+  let refreshNumber = 0;
+  let initialResultId = sessionStorage.getItem('gaokao_result_id');
   const el = id => document.getElementById(id);
   const split = value => value.split(/[,，、]/).map(s => s.trim()).filter(Boolean);
   async function api(path, options = {}) {
-    const response = await fetch('/api/v1/agent' + path, {...options, headers: authHeaders()});
+    const controller = new AbortController();
+    // Limit connection time only. A submitted task may stream for much longer.
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    let response;
+    try {
+      response = await fetch('/api/v1/agent' + path, {
+        ...options, headers: authHeaders(), cache: 'no-store', signal: controller.signal,
+      });
+    } catch {
+      throw new Error('连接中断，请检查网络。');
+    } finally {
+      clearTimeout(timeout);
+    }
+    if (response.status === 401) {
+      exitFillingTab();
+      throw new Error('请重新登录');
+    }
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
-      throw new Error(typeof data.detail === 'string' ? data.detail : '请求失败，请检查画像条件');
+      throw new Error(typeof data.detail === 'string' ? data.detail : '请求失败，请检查填报条件');
     }
     return response;
   }
-  function status(message) {
-    el('ai-banner').classList.remove('done');
-    setBannerMsg(message);
+  function status(message, phase = 'failed') {
+    setBannerMsg(message, phase);
+    if (phase === 'waiting') el('result-chat').open = true;
+    if (!candidates.length) renderList();
   }
   function displayPlan(plan) {
     window.gaokaoAgentContext = {task_id: taskId, profile_version: plan.profile_version};
+    showProfile((snapshot.state.profiles[plan.profile_version - 1] || snapshot.state.profiles.at(-1)).basic_info);
     candidates = plan.candidates || [];
-    aiDone = true;
-    aiStopped = false;
     isFallbackResult = !!plan.fallback;
-    sessionStorage.setItem('gaokao_candidates', JSON.stringify(candidates));
-    sessionStorage.setItem('gaokao_ai_done', 'true');
-    sessionStorage.setItem('gaokao_ai_fallback', String(isFallbackResult));
-    if (plan.result_id) sessionStorage.setItem('gaokao_result_id', String(plan.result_id));
-    updateCounts(); renderList();
-    el('detail-panel').classList.add('hidden');
-    el('detail-empty').classList.remove('hidden');
-    status(plan.message || '方案已更新');
+    const previous = plan.version !== snapshot.state.plans.at(-1).version;
+    el('version-note').hidden = !previous;
+    if (previous && plan.result_id) sessionStorage.setItem('gaokao_result_id', String(plan.result_id));
+    else sessionStorage.removeItem('gaokao_result_id');
+    if (!busy) {
+      const phase = !candidates.length ? 'insufficient_data' : isFallbackResult ? 'fallback' : 'completed';
+      const message = isFallbackResult ? '个性化分析未完成。以下按历史位次筛选，请核实是否符合你的偏好。' :
+        plan.message === 'Agent 推荐完成' ? '推荐已更新，可以查看录取趋势或继续提问。' : plan.message;
+      setBannerMsg(message || '方案已更新。', phase);
+    }
+    updateCounts();
+    filterByTier('all');
   }
   function fillEditor(profile) {
     const c = profile.constraints || {}, a = profile.academic_preferences || {};
@@ -56,11 +79,26 @@
       annual_budget_max: Number(el('agent-budget').value),
       accept_sino_foreign: el('agent-cooperation').checked};
   }
+  function acknowledgeSubmission() {
+    if (!unconfirmed) return;
+    sessionStorage.removeItem('gaokao_result_id');
+    el('agent-edit').checked = false;
+    el('agent-submit-error').hidden = true;
+    if (el('agent-input').value.trim() === unconfirmed.content) el('agent-input').value = '';
+    unconfirmed = null;
+  }
   async function refresh() {
-    snapshot = await (await api('/tasks/' + taskId)).json();
+    clearTimeout(pollTimer);
+    const index = ++refreshNumber;
+    const next = await (await api('/tasks/' + taskId)).json();
+    if (index !== refreshNumber) return;
+    if (unconfirmed && next.turns.some(t => t.request_id === unconfirmed.request_id)) acknowledgeSubmission();
+    const newlySaved = snapshot && next.state.plans.length > snapshot.state.plans.length;
+    snapshot = next;
     busy = snapshot.status === 'running';
     el('agent-send').disabled = busy;
     el('agent-cancel').disabled = !busy;
+    el('result-preferences').inert = busy;
     const box = el('agent-conversation');
     box.replaceChildren();
     for (const message of snapshot.state.conversation) {
@@ -72,40 +110,55 @@
     const select = el('agent-versions');
     const selected = select.value;
     select.replaceChildren();
+    el('version-label').hidden = !snapshot.state.plans.length;
     for (const plan of snapshot.state.plans) {
       const option = document.createElement('option');
       option.value = plan.version;
       option.textContent = '版本 ' + plan.version + (plan.fallback ? '（规则备选）' : '');
       select.appendChild(option);
     }
-    if (selected && snapshot.state.plans.some(p => String(p.version) === selected)) select.value = selected;
-    else if (snapshot.state.plans.length) {
-      select.value = snapshot.state.plans.at(-1).version;
-      displayPlan(snapshot.state.plans.at(-1));
+    if (snapshot.state.plans.length) {
+      const previous = snapshot.state.plans.find(p => String(p.version) === selected);
+      const requested = snapshot.state.plans.find(p => initialResultId && String(p.result_id) === initialResultId);
+      const plan = (!newlySaved && (requested || previous)) || snapshot.state.plans.at(-1);
+      initialResultId = null;
+      select.value = plan.version;
+      if (newlySaved || !previous) displayPlan(plan);
+    } else {
+      showProfile(snapshot.state.profiles.at(-1).basic_info);
+      renderList();
     }
     if (!el('agent-edit').checked) fillEditor(snapshot.state.profiles.at(-1));
     if (busy) {
-      status('本轮正在处理，刷新页面后仍可查看进度');
-      clearTimeout(pollTimer);
+      status('本轮正在处理，刷新页面后仍可查看进度。', 'running');
       pollTimer = setTimeout(() => refresh().catch(e => status(e.message)), 1500);
+    } else if (snapshot.status === 'completed' && snapshot.turns?.at(-1)?.events?.at(-1)?.event === 'answer'
+        && el('version-note').hidden) {
+      status('比较完成，请查看对话记录。', 'completed');
     } else if (snapshot.status === 'waiting') {
-      status('请回答助手的问题；需要修改限制时勾选“应用以下修改”');
+      status('请在下方补充信息，再继续分析。', 'waiting');
     } else if (['cancelled', 'failed'].includes(snapshot.status)) {
-      status(snapshot.status === 'cancelled' ? '本轮已取消，可以发送新的要求' : '本轮中断，可以发送消息继续');
+      status(snapshot.status === 'cancelled' ? '本轮已取消，可以发送新的要求。' : '本轮中断，可以发送消息继续。', snapshot.status);
     }
   }
-  async function send(content) {
-    if (busy) return;
+  async function send(content, initial = false) {
+    if (busy || !taskId) return;
     busy = true;
+    status('正在提交你的要求…', 'running');
     el('agent-send').disabled = true;
-    el('agent-cancel').disabled = false;
-    const body = {request_id: crypto.randomUUID(), content};
-    if (el('agent-edit').checked) body.profile = editedProfile();
+    el('result-preferences').inert = true;
+    el('agent-submit-error').hidden = true;
+    const profile = el('agent-edit').checked ? editedProfile() : undefined;
+    // An interrupted POST may already have reached the server. Replaying the
+    // same request ID returns that turn instead of starting a second one.
+    if (!unconfirmed || unconfirmed.content !== content || JSON.stringify(unconfirmed.profile) !== JSON.stringify(profile)) {
+      unconfirmed = {request_id: requestId(), content, profile};
+    }
     try {
       const response = await api('/tasks/' + taskId + '/messages', {
-        method: 'POST', body: JSON.stringify(body)});
-      el('agent-edit').checked = false;
-      el('agent-input').value = '';
+        method: 'POST', body: JSON.stringify(unconfirmed)});
+      acknowledgeSubmission();
+      el('agent-cancel').disabled = false;
       const reader = response.body.getReader(), decoder = new TextDecoder();
       let buffer = '';
       while (true) {
@@ -120,20 +173,20 @@
           const raw = lines.find(s => s.startsWith('data: '))?.slice(6);
           if (!raw) continue;
           const data = JSON.parse(raw);
-          if (kind === 'progress') status(data.message);
-          if (kind === 'result') {
-            displayPlan(data);
-            el('agent-versions').value = '';
-          }
-          if (kind === 'waiting') status(data.question);
-          if (kind === 'answer') status('比较完成，见对话记录');
+          if (kind === 'progress') status(data.message, 'running');
+          if (kind === 'waiting') status(data.question, 'waiting');
+          if (kind === 'answer') status('比较完成，请查看对话记录。', 'completed');
           if (kind === 'error') status(data.message);
         }
       }
     } catch (error) {
-      status(error.message);
+      if (!initial && unconfirmed) {
+        el('agent-submit-error').textContent = error.message + ' 输入已保留，可核对后重新发送。';
+        el('agent-submit-error').hidden = false;
+      } else {
+        status(initial && unconfirmed ? error.message + ' 请重新读取任务进度。' : '连接中断，正在核对最新进度。');
+      }
     } finally {
-      busy = false;
       await refresh().catch(e => status(e.message));
     }
   }
@@ -143,8 +196,17 @@
     catch (error) { status(error.message); }
   };
   el('agent-cancel').addEventListener('click', window.cancelAgentTurn);
+  el('result-retry').addEventListener('click', async () => {
+    status('正在重新读取任务进度…', 'running');
+    await boot().catch(error => status(error.message));
+  });
   el('agent-form').addEventListener('submit', e => {
     e.preventDefault();
+    if (el('agent-edit').checked && !el('agent-budget').validity.valid) {
+      el('result-preferences').open = true;
+      el('agent-budget').reportValidity();
+      return;
+    }
     const value = el('agent-input').value.trim();
     if (value) send(value);
   });
@@ -153,7 +215,13 @@
     if (plan) displayPlan(plan);
   });
   async function boot() {
-    if (!getToken() || !uuid) return;
+    if (!resultAccount) return;
+    if (!taskId && initialResultId) return loadArchivedResult(initialResultId);
+    if (!uuid) {
+      el('result-chat').hidden = true;
+      status('请先填写表单，或从历史记录中选择一份推荐。', 'ready');
+      return;
+    }
     if (taskId) {
       await refresh();
       if (snapshot.status !== 'ready') return;
@@ -165,7 +233,7 @@
       sessionStorage.setItem('gaokao_agent_task', taskId);
       await refresh();
     }
-    await send(snapshot.state.goal);
+    await send(snapshot.state.goal, true);
   }
   boot().catch(e => status(e.message));
 })();

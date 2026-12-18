@@ -112,6 +112,13 @@ class User(Base):
 # ──────────────────────────────────────────────
 # 表5：用户画像归属
 # ──────────────────────────────────────────────
+class PersonalModel(Base):
+    __tablename__ = "personal_models"
+    user_id = Column(Integer, primary_key=True)
+    model = Column(Text, nullable=False)
+    protected_key = Column(Text, nullable=False)
+
+
 class UserProfile(Base):
     __tablename__ = "user_profiles"
 

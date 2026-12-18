@@ -2,97 +2,140 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f5f8ff">
   <title>高考 Agent · 志愿研究室</title>
   <meta name="description" content="查历年录取、探索专业、比较院校，保留志愿研究的方案与来源。">
-  <link rel="stylesheet" href="/static/chat.css?v=5469766b2f18">
-  <script src="/static/research-documents.js?v=4247cb6c46fa" defer></script>
-  <script src="/static/chat.js?v=d14235c50e6b" defer></script>
+  <link rel="icon" type="image/svg+xml" href="/static/assets/mark.svg">
+  <link rel="stylesheet" href="/static/chat.css?v=076d56311de6">
+  <link rel="stylesheet" href="/static/plans.css?v=093143a890ce">
+  <script src="/static/tab-session.js?v=f930d3a1239f" defer></script>
+  <script src="/static/research-documents.js?v=58ebb3aa9c94" defer></script>
+  <script src="/static/plan-interactions.js?v=61f6125b2acc" defer></script>
+  <script src="/static/chat.js?v=3b5d9070e8bf" defer></script>
 </head>
 <body>
 <header class="app-header">
-  <a class="brand" href="/"><span class="mark" aria-hidden="true">志</span>高考 Agent</a>
+  <a class="brand" href="/" aria-label="高考 Agent 首页"><img class="mark" src="/static/assets/mark.svg" alt="" width="32" height="32"><span>高考 Agent</span></a>
   <div id="conversation-head" class="conversation-head" hidden>
     <div class="conversation-title">
       <h1 id="conversation-title">新对话</h1>
       <span id="task-status" class="badge" aria-live="polite" hidden></span>
     </div>
-    <button id="history-open" class="header-control" type="button">查历年录取</button>
+    <button id="history-open" class="header-control" type="button" data-icon="search">查历年录取</button>
   </div>
   <div class="header-links">
-    <a id="plans-home" class="header-control" href="/plans" hidden>志愿方案</a>
-    <a class="header-control header-legacy" href="/form" aria-label="传统填报表单">
-      <span class="full-label">传统填报表单</span><span class="compact-label">传统表单</span>
+    <a id="plans-home" class="header-control" href="/plans" data-icon="file" hidden>志愿方案</a>
+    <a class="header-control header-legacy" href="/form" aria-label="分步填报" data-icon="edit">
+      分步填报
     </a>
     <span id="account-name" hidden></span>
-    <button id="logout" class="header-control" type="button" hidden>退出</button>
+    <button id="logout" class="header-control" type="button" data-icon="logout" hidden>退出</button>
   </div>
 </header>
-
 <div id="notice" class="notice" role="status" hidden></div>
-<section id="loading" class="auth-card" aria-live="polite">
+<section id="loading" class="loading" aria-live="polite">
+  <img src="/static/assets/mark.svg" alt="" width="42" height="42">
   <h1>正在打开志愿研究室</h1>
   <p id="loading-text">正在连接服务…</p>
   <button id="retry-start" type="button" hidden>重新连接</button>
 </section>
 <main id="auth" class="auth-layout" hidden>
   <section class="auth-intro">
-    <p class="section-label">志愿研究室</p>
-    <h1>从一个问题开始研究你的志愿</h1>
-    <p>查历年录取，比较院校和专业。对话、研究报告和每版方案都保存在你的账号下。</p>
-    <ul><li>先探索感兴趣的专业</li><li>有省位次后对照历史记录</li><li>按来源核实报考条件</li></ul>
+    <h1>下一站，<br><span>理想的大学</span></h1>
+    <p>探索专业方向，比较历年录取，规划你的志愿。</p>
   </section>
-  <section class="auth-card">
+  <section class="auth-card" aria-labelledby="auth-title">
     <h2 id="auth-title">登录志愿研究室</h2>
+    <p id="auth-subtitle">登录后可随时查看对话和志愿方案</p>
     <form id="auth-form">
       <label for="username">用户名</label>
-      <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="20">
+      <div class="input-box" data-icon="user">
+        <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="20" placeholder="请输入用户名">
+      </div>
       <label for="password">密码</label>
-      <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="32">
-      <label id="password-confirm-label" for="password-confirm" hidden>确认密码</label>
-      <input id="password-confirm" type="password" autocomplete="new-password" maxlength="32" hidden>
-      <p id="auth-rules" class="subtle" hidden>用户名使用 3–20 位英文字母、数字或下划线。密码使用 8–32 位，包含字母和数字，不含空格。</p>
+      <div class="input-box" data-icon="lock">
+        <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="32" placeholder="请输入密码">
+        <button type="button" class="quiet icon-button" data-password="password" aria-label="显示密码"></button>
+      </div>
+      <div id="auth-again" hidden>
+        <label id="password-confirm-label" for="password-confirm">确认密码</label>
+        <div class="input-box" data-icon="lock">
+          <input id="password-confirm" type="password" autocomplete="new-password" maxlength="32" placeholder="请再次输入密码">
+          <button type="button" class="quiet icon-button" data-password="password-confirm" aria-label="显示确认密码"></button>
+        </div>
+      </div>
+      <div id="auth-rules" class="subtle" hidden>
+        <p id="username-rule">用户名为 3–20 位字母、数字或下划线</p>
+        <p id="password-rule">密码为 8–32 位，含字母和数字，无空格</p>
+      </div>
       <p id="auth-error" class="form-error" role="alert" hidden></p>
       <button id="auth-submit" type="submit">登录</button>
-      <button id="auth-switch" type="button" class="quiet">创建账号</button>
+      <div class="auth-switch"><span id="auth-switch-text">还没有账号？</span><button id="auth-switch" type="button" class="quiet">创建账号</button></div>
     </form>
   </section>
 </main>
 
 <main id="workspace" class="workspace" hidden>
-  <div class="mobile-tools">
-    <button id="toggle-sessions" type="button" class="header-control" aria-controls="sidebar" aria-expanded="false">对话</button>
-    <button id="toggle-details" type="button" class="header-control" aria-controls="inspector" aria-expanded="false">考生条件</button>
-    <button id="mobile-history" type="button" class="header-control">查历年录取</button>
-    <a class="header-control" href="/form" aria-label="传统填报表单">传统表单</a>
-  </div>
-  <aside id="sidebar" class="sidebar">
-    <button id="new-session" class="new-session" type="button">＋ 新对话</button>
-    <div class="section-top"><h2>研究对话</h2><button id="show-archive" class="quiet" type="button" aria-pressed="false">归档</button></div>
-    <label class="sr-only" for="session-search">搜索对话标题</label>
-    <input id="session-search" type="search" placeholder="搜索对话标题" autocomplete="off">
+  <nav class="mobile-tools" aria-label="工作台">
+    <button id="toggle-sessions" type="button" class="header-control" aria-controls="sidebar" aria-expanded="false" data-icon="chat">对话</button>
+    <button id="toggle-details" type="button" class="header-control" aria-controls="inspector" aria-expanded="false" data-icon="user">考生条件</button>
+    <button id="mobile-history" type="button" class="header-control" data-icon="search" aria-label="查历年录取">查录取</button>
+    <a class="header-control" href="/form" aria-label="分步填报" data-icon="edit">填表</a>
+  </nav>
+  <div id="panel-shade" hidden></div>
+  <aside id="sidebar" class="sidebar" aria-label="对话列表">
+    <button id="new-session" class="new-session" type="button" data-icon="plus">新对话</button>
+    <div class="input-box session-search" data-icon="search">
+      <input id="session-search" type="search" aria-label="搜索对话标题" placeholder="搜索对话" autocomplete="off" aria-keyshortcuts="Meta+k Control+k">
+      <kbd aria-hidden="true">⌘ K</kbd>
+    </div>
+    <div class="section-top"><h2 id="session-heading">最近对话</h2><button id="show-archive" class="quiet" type="button" aria-pressed="false" title="查看已归档的对话">归档</button></div>
     <nav id="sessions" aria-label="研究对话"></nav>
+    <p id="archive-hint" class="subtle" hidden>归档只会收起对话，记录和方案都保留。恢复后可继续提问。</p>
   </aside>
 
   <section class="conversation" aria-labelledby="conversation-title">
     <div id="other-run" class="context-bar" hidden><span>另一对话的研究在后台进行。</span><button id="go-to-run" class="quiet" type="button">查看研究</button></div>
     <div id="session-context" class="context-bar" hidden></div>
     <div id="messages" role="log" aria-label="消息" aria-live="polite"></div>
+    <div class="latest-wrap"><button id="to-latest" type="button" class="icon-button" data-icon="down" aria-label="回到最新消息" title="回到最新消息" hidden></button></div>
     <section id="confirmations" aria-label="待你确认的操作" hidden></section>
     <form id="message-form">
       <label class="sr-only" for="message">发送研究问题</label>
-      <textarea id="message" rows="1" maxlength="4000" placeholder="输入你想研究的问题" required></textarea>
+      <textarea id="message" rows="1" maxlength="4000" placeholder="想读什么专业，想去哪里上大学？" required></textarea>
       <div class="compose-bottom">
         <select id="model-select" aria-label="模型" disabled></select>
         <span id="composer-hint" class="subtle">Enter 发送 · Shift + Enter 换行</span>
         <button id="cancel" class="secondary" type="button" hidden>停止</button>
-        <button id="send" type="submit">发送 <span aria-hidden="true">↑</span></button>
+        <button id="send" type="submit" aria-label="发送" data-icon="up" title="发送"></button>
       </div>
     </form>
-    <div id="archived-composer" class="context-bar" hidden><span>此对话已归档。</span><button id="restore-session" class="secondary" type="button">恢复对话</button></div>
+    <section id="start-tools" aria-label="常用提问" hidden></section>
+    <div id="archived-composer" class="context-bar" hidden><span>此对话已归档。恢复后可以继续提问。</span><button id="restore-session" class="secondary" type="button">恢复对话</button></div>
+    <p class="disclaimer">AI 回答仅供参考，请以当年官方招生资料为准。</p>
   </section>
 
-  <aside id="inspector" class="inspector">
+  <aside id="inspector" class="inspector" aria-label="考生信息与研究资料">
+    <section class="profile-panel">
+      <div class="section-top"><h2 data-icon="user">我的考生条件</h2><button id="edit-profile" type="button" class="quiet">编辑</button></div>
+      <div id="profile-summary"></div>
+      <div id="profile-extra"></div>
+    </section>
+    <section>
+      <div class="section-top"><h2 data-icon="sliders">跨对话偏好</h2><button id="open-memory" type="button" class="quiet">管理</button></div>
+      <p id="memory-summary" class="subtle"></p>
+    </section>
+    <section>
+      <h2 data-icon="book">历年录取库</h2>
+      <p id="coverage" class="subtle"></p>
+      <button id="side-history" class="quiet side-link" type="button" data-icon="arrow">查询院校和专业</button>
+    </section>
+    <section>
+      <div class="section-top"><h2 data-icon="sliders">系统设置</h2><button id="open-settings" type="button" class="quiet">配置模型</button></div>
+      <p class="subtle">管理此账号的 DeepSeek API 密钥</p>
+    </section>
+    <section id="last-plan" hidden></section>
     <details id="dev-panel" hidden>
       <summary>开发者</summary>
       <div class="dev-body">
@@ -104,84 +147,115 @@
         <ol id="dev-timeline" class="dev-timeline" aria-label="执行时间线"></ol>
       </div>
     </details>
-    <section>
-      <div class="section-top"><h2>我的考生条件</h2><button id="edit-profile" type="button" class="quiet">编辑</button></div>
-      <p id="profile-summary" class="subtle">可以先聊专业。保存考生条件后，可以对照省位次和选科。</p>
-      <p id="coverage" class="subtle"></p>
-    </section>
-    <section>
-      <div class="section-top"><h2>跨对话偏好</h2><button id="open-memory" type="button" class="quiet">管理</button></div>
-      <p id="memory-summary" class="subtle">研究中记录的兴趣和偏好会在这里显示。</p>
-    </section>
-    <p class="source-note">历史录取用于比较。报考资格、招生计划及费用以目标年度官方资料为准。</p>
   </aside>
 </main>
 
 <dialog id="profile-dialog" aria-labelledby="profile-title">
-  <div class="dialog-head"><h2 id="profile-title">考生条件</h2><button class="quiet" type="button" data-close>关闭</button></div>
+  <div class="dialog-head"><h2 id="profile-title" data-icon="user">考生条件</h2><button class="quiet" type="button" data-close>关闭</button></div>
   <form id="profile-form" class="dialog-body">
-    <p class="subtle">保存后，使用账号条件的对话会按新条件研究。对话中确认的预算和排除城市可在「跨对话偏好」里管理。</p>
-    <div class="grid2">
+    <p class="subtle" id="profile-help">保存后，使用账号条件的对话会同步更新。省位次可以稍后补充。</p>
+    <h3>考试信息</h3>
+    <div class="grid2 exam-fields">
       <label>招生省份<input name="province" list="province-list" required maxlength="20" placeholder="例如广东"></label>
       <datalist id="province-list"></datalist>
-      <label>目标年份<input name="target_year" type="number" min="2000" max="2100" required></label>
+      <label>目标年份<input name="target_year" type="number" inputmode="numeric" min="2000" max="2100" required></label>
       <label>科类<select name="subject_type"><option value="">按广东选科自动识别</option><option>物理类</option><option>历史类</option><option>理科</option><option>文科</option></select></label>
-      <label>省位次<input name="province_rank" type="number" min="1" max="10000000" placeholder="可以稍后补充"></label>
-      <label>高考总分<input name="gaokao_score" type="number" min="0" max="900" placeholder="可以稍后补充"></label>
-      <label>每年最高预算（元）<input name="annual_budget_max" type="number" min="0" max="10000000" placeholder="暂不确定"></label>
+      <label>省位次<input name="province_rank" type="number" inputmode="numeric" min="1" max="10000000" placeholder="例如 10000"></label>
+      <label>高考总分<input name="gaokao_score" type="number" inputmode="numeric" min="0" max="900" placeholder="例如 620"></label>
+      <label>每年最高预算（元）<input name="annual_budget_max" type="number" inputmode="numeric" min="0" max="10000000" placeholder="暂不确定"></label>
     </div>
-    <fieldset><legend>已确定的选考科目</legend><div id="subjects" class="checks"></div><p class="subtle">包含首选科目。暂不确定时可以留空。</p></fieldset>
+    <fieldset><legend>已确定的选考科目</legend><div id="subjects" class="checks"></div><p class="subtle" id="subject-note">包含首选科目。已填写科类时，选科可以稍后补充。</p></fieldset>
+    <h3>报考偏好</h3>
     <div class="grid2">
       <label>偏好城市<input name="preferred_cities" maxlength="200" placeholder="广州、深圳"></label>
-      <label>排除城市<input name="excluded_cities" maxlength="200" placeholder="可用顿号或逗号分隔"></label>
+      <label>排除城市<input name="excluded_cities" maxlength="200" placeholder="用顿号或逗号分隔"></label>
     </div>
     <label class="check"><input name="accept_sino_foreign" type="checkbox">接受中外合作</label>
-    <p id="profile-error" class="form-error" role="alert" hidden></p>
-    <button type="submit">保存条件</button>
+    <div class="dialog-foot"><p id="profile-error" class="form-error" role="alert" hidden></p><button type="submit">保存条件</button></div>
+  </form>
+</dialog>
+<dialog id="settings-dialog" aria-labelledby="settings-title">
+  <div class="dialog-head"><h2 id="settings-title" data-icon="sliders">系统设置</h2><button type="button" class="quiet" data-close>关闭</button></div>
+  <form id="settings-form" class="dialog-body" autocomplete="off">
+    <h3>DeepSeek API</h3>
+    <p id="settings-status" class="subtle" role="status"></p>
+    <label>模型<select id="personal-model"><option value="deepseek-v4-pro">DeepSeek V4 Pro</option><option value="deepseek-flash">DeepSeek Flash</option></select></label>
+    <label>API Key<input id="personal-key" type="password" required minlength="12" maxlength="256" autocomplete="new-password" spellcheck="false" placeholder="粘贴以 sk- 开头的密钥"></label>
+    <p class="subtle">保存后将使用你的额度。对话和相关考生信息会发送到 DeepSeek 官方接口。查历年录取无需密钥。</p>
+    <a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer">前往 DeepSeek 获取密钥 ↗</a>
+    <p class="form-error" id="settings-error" role="alert" hidden></p>
+    <div class="dialog-foot"><button type="button" class="quiet" id="delete-key" hidden>移除密钥</button><button type="submit">保存并使用</button></div>
   </form>
 </dialog>
 <dialog id="memory-dialog" aria-labelledby="memory-title">
-  <div class="dialog-head"><h2 id="memory-title">跨对话偏好</h2><button class="quiet" type="button" data-close>关闭</button></div>
+  <div class="dialog-head"><h2 id="memory-title" data-icon="sliders">跨对话偏好</h2><button class="quiet" type="button" data-close>关闭</button></div>
   <div class="dialog-body"><p class="subtle">修改会用于后续研究，过去的对话与报告保持原样。</p><div id="memories"></div></div>
 </dialog>
 <dialog id="session-dialog" aria-labelledby="session-dialog-title">
-  <div class="dialog-head"><h2 id="session-dialog-title">对话设置</h2><button class="quiet" type="button" data-close>关闭</button></div>
+  <div class="dialog-head"><h2 id="session-dialog-title" data-icon="chat">对话设置</h2><button class="quiet" type="button" data-close>关闭</button></div>
   <form id="session-form" class="dialog-body">
     <label>对话标题<input id="session-title" required maxlength="80"></label>
     <p id="session-error" class="form-error" role="alert" hidden></p>
+    <p class="subtle">复制的链接仅本账号能打开。归档会将对话移出最近列表，保留记录和志愿方案，可随时恢复。</p>
     <div class="actions"><button type="submit">保存标题</button><button id="copy-link" class="quiet" type="button">复制链接</button><button id="archive-session" class="quiet" type="button">归档</button></div>
   </form>
 </dialog>
 <main id="plan-page" hidden>
-  <header class="plan-head"><a id="back-to-chat" class="header-control" href="/">返回对话</a><h1>志愿方案</h1></header>
+  <header class="plan-head"><a id="back-to-chat" class="header-control" href="/" data-icon="back">返回对话</a><h1>志愿方案</h1></header>
   <div class="plan-layout">
     <nav id="plan-library" aria-label="我的志愿方案"></nav>
     <section class="plan-sheet" aria-labelledby="artifact-title">
       <div class="sheet-head"><h2 id="artifact-title">我的志愿方案</h2>
-        <button id="export-artifact" type="button" class="header-control" hidden>下载志愿方案</button></div>
+        <button id="export-artifact" type="button" class="header-control" data-icon="download" title="下载完整志愿方案，包含所有志愿" aria-label="下载志愿方案" hidden><span>下载<span>志愿方案</span></span></button></div>
       <div id="artifact-content"></div>
     </section>
   </div>
 </main>
+<dialog id="confirmation-dialog" aria-labelledby="confirmation-title">
+  <div class="dialog-head"><h2 id="confirmation-title">核对完整内容</h2><button class="quiet" type="button" data-close>关闭</button></div>
+  <div class="dialog-body pre-line" id="confirmation-text"></div>
+</dialog>
+<dialog id="comparison-dialog" class="wide-dialog" aria-labelledby="version-title">
+  <div class="dialog-head"><h2 id="version-title" data-icon="compare">志愿方案对比</h2><button class="quiet" type="button" data-close>关闭</button></div>
+  <div class="dialog-body" id="version-comparison"></div>
+</dialog>
+<dialog id="choice-dialog" aria-labelledby="choice-title">
+  <div class="dialog-head"><h2 id="choice-title">志愿详情</h2><button class="quiet" type="button" data-close>关闭</button></div>
+  <div class="dialog-body" id="choice-body"></div>
+</dialog>
+<dialog id="adjust-dialog" aria-labelledby="adjust-title">
+  <div class="dialog-head"><h2 id="adjust-title" data-icon="edit">调整志愿</h2><button class="quiet" type="button" data-close>关闭</button></div>
+  <form id="adjust-form" class="dialog-body">
+    <p class="subtle">将要求放入原对话，发送后核对修改预览。确认后才会保存新版本。</p>
+    <label>修改方式<select id="adjust-kind"></select></label>
+    <div id="adjust-fields"></div>
+    <p id="adjust-error" class="form-error" role="alert" hidden></p>
+    <div class="dialog-foot"><button type="submit" data-icon="arrow">放入对话</button></div>
+  </form>
+</dialog>
 <dialog id="history-dialog" class="wide-dialog" aria-labelledby="history-title">
-  <div class="dialog-head"><h2 id="history-title">历年录取查询</h2><button class="quiet" type="button" data-close>关闭</button></div>
+  <div class="dialog-head">
+    <h2 id="history-title" data-icon="search">历年录取查询</h2>
+    <button id="go-comparison" type="button" class="secondary" aria-controls="history-comparison" hidden>查看对照</button>
+    <button class="quiet" type="button" data-close>关闭</button>
+  </div>
   <div class="dialog-body">
     <form id="history-form">
       <div class="grid2">
-        <label>招生省份<input name="province" list="province-list" required maxlength="20"></label>
-        <label>科类<select name="subject_type"><option>物理类</option><option>历史类</option><option>理科</option><option>文科</option></select></label>
+        <label>招生省份<select name="province" required></select></label>
+        <label>科类<select name="subject_type" required></select></label>
         <label>院校名称<input name="school" maxlength="80" placeholder="例如北京邮电大学"></label>
         <label>专业名称<input name="major" maxlength="80" placeholder="例如计算机"></label>
-        <label>对照省位次<input name="near_rank" type="number" min="1" max="10000000" placeholder="可选，按位次差排序"></label>
-        <label>目标年份<input name="target_year" type="number" min="2000" max="2100"></label>
+        <label>对照省位次<input name="near_rank" inputmode="numeric" type="number" min="1" max="10000000" placeholder="可选，按位次差排序"></label>
+        <label>目标年份<input name="target_year" type="number" inputmode="numeric" min="2000" max="2100"></label>
       </div>
-      <button type="submit">查询</button>
+      <div class="actions"><button type="submit" data-icon="search">查询</button><button id="history-reset" class="quiet" type="button">重置条件</button><span class="subtle">最多选 3 项对照</span></div>
     </form>
     <p class="subtle">同校同专业按科类和招生类型归集，专业组及当年计划请查正式招生资料。</p>
     <details id="history-comparison" hidden><summary id="comparison-count">已选候选</summary><div id="comparison-table"></div><button id="clear-comparison" class="quiet" type="button">清除对照</button></details>
-    <p id="history-status" role="status"></p>
+    <p id="history-status" role="status" tabindex="-1"></p>
     <div id="history-results"></div>
-    <div class="actions"><button id="history-prev" class="secondary" type="button" hidden>上一页</button><button id="history-next" class="secondary" type="button" hidden>下一页</button></div>
+    <div class="actions pagination"><button id="history-prev" class="secondary" type="button" hidden>上一页</button><button id="history-next" class="secondary" type="button" hidden>下一页</button></div>
   </div>
 </dialog>
 </body>

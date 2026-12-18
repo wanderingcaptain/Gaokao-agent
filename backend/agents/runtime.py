@@ -4,6 +4,7 @@ import json
 import re
 import time
 from copy import copy, deepcopy
+from dataclasses import replace
 from types import SimpleNamespace
 from openai import (APIConnectionError, AuthenticationError, InternalServerError,
                     NotFoundError, PermissionDeniedError, RateLimitError)
@@ -13,7 +14,8 @@ from pydantic import ValidationError
 from langgraph.graph import StateGraph, START, END
 from providers.client import ModelConfigurationError, ModelSettings, create_client, request_options, assistant_message
 from agents.program_research import ProgramResearchFlow
-from agents.schemas import scoped_plan_tool, tool_definitions
+from agents.schemas import EDIT_TOOLS, PLAN_TOOLS, portfolio_tool, scoped_plan_tool, tool_definitions
+from tools.portfolio_planner import MAX_PLANNER_CALLS
 from tools.research_session import ResearchTools
 from tools.planning import PLAN_PROFILE_FIELDS, effective_profile, missing_plan_fields, require_plan_profile
 from services.plan_review import describe_policy_conflict
@@ -22,7 +24,7 @@ from agents.research import history_major_catalog, history_major_names, search_w
 
 
 CONFIRMATION_TOOLS = {'get_profile', 'update_profile', 'precheck_major_subjects',
-                      'explain_computing_subjects', 'request_confirmation', 'propose_memory'}
+                      'explain_computing_subjects', 'request_confirmation', 'propose_memory', *PLAN_TOOLS}
 PLAN_ACTION = re.compile(
     r'(?:生成|制作|做|拟定?|更新|重做|重排|修改|调整)'
     r'[^，,。！？；;\n]{0,24}(?:志愿(?:表|(?:测试|研究)?草案|方案)|(?:研究|测试)草案)'
@@ -237,6 +239,8 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
             return False
         if self.history_plan and self.history_candidate_id:
             return True
+        if self.state['plans'] and not re.search(r'生成|重做|制作|拟定', self.user_text):
+            return False
         return is_plan_request(self.user_text)
 
     async def step(self, role, messages):
@@ -251,10 +255,17 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
         started = time.monotonic()
         if self.durable_mode:
             self.save_execution()
-        if role == 'planner' and self.compact_planner():
+        portfolio = self.execution.get('portfolio_brief') if role == 'planner' else None
+        if portfolio:
+            tools = [portfolio_tool(self.execution['plan_handoff_candidate_sources'], portfolio['requirements']['target'],
+                                    revising=bool(self.execution.get('portfolio_revision_id')))]
+        elif role == 'planner' and self.compact_planner():
             tools = [scoped_plan_tool(self.confirmed_candidate_sources())]
         else:
             tools = tool_definitions(role)
+        if not self.state['plans'] or self.authorized:
+            unavailable = EDIT_TOOLS if self.state['plans'] and role == 'planner' else PLAN_TOOLS
+            tools = [tool for tool in tools if tool['function']['name'] not in unavailable]
         if role == 'planner' and self.execution.get('plan_handoff_candidate_sources'):
             for tool in tools:
                 if tool['function']['name'] in {'submit_plan', 'validate_plan'}:
@@ -280,8 +291,14 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
                 catalog = await self.history_catalog_message()
                 if catalog:
                     request_messages = [*messages[:2], catalog, *messages[2:]]
-            options = request_options(self.settings, temperature=.15, max_tokens=3000)
-            streaming = bool(role == 'coordinator' and self.reply_event and self.stream_replies and not preparing_plan and not self.authorized)
+            settings = self.settings
+            if portfolio and self.execution.get('portfolio_truncated'):
+                # Keep the same model, evidence and checks. Reserve its next output window for the tool.
+                settings = replace(settings, thinking=False)
+            options = request_options(settings, temperature=.15, max_tokens=24576 if portfolio else 3000)
+            # Receive long planning calls incrementally without publishing unreviewed text or partial tools.
+            streaming = self.stream_replies and bool(portfolio or (
+                role == 'coordinator' and self.reply_event and not preparing_plan and not self.authorized))
             if trace:
                 debug_messages = []
                 for message in request_messages:
@@ -301,7 +318,7 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
             if owner.execution.get('quota_exhausted'):
                 raise QuotaExhausted
             if streaming:
-                response = await self.stream_reply(request_messages, tools, options)
+                response = await self.stream_reply(request_messages, tools, options, publish=not portfolio)
             else:
                 response = await self.client.chat.completions.create(messages=request_messages,
                     tools=tools, tool_choice='auto', **options)
@@ -348,14 +365,17 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
             metric['finish_reason'] = self.model_finish_reason
             metric['output_kind'] = output_kind
         if self.model_finish_reason == 'length' and role in {'planner', 'admissions'}:
-            advice = ('用 stage_plan_rows 每批最多5行，最后用 submit_plan 提交。'
+            if portfolio:
+                self.execution['portfolio_truncated'] = True
+            advice = ('压缩理由到每项约12个字，直接调用 submit_plan 一次提交整表。' if portfolio else
+                      '用 stage_plan_rows 每批最多5行，最后用 submit_plan 提交。'
                       if role == 'planner' else '缩短报告，数据库引用用 candidate_ids。')
             messages.append({'role': 'user', 'content': '上次输出被截断，未执行其中的工具。' + advice})
             return SimpleNamespace(content='', tool_calls=[])
         messages.append(assistant_message(message))
         return message
 
-    async def stream_reply(self, messages, tools, options):
+    async def stream_reply(self, messages, tools, options, *, publish=True):
         stream = await self.client.chat.completions.create(messages=messages, tools=tools,
             tool_choice='auto', stream=True, stream_options={'include_usage': True}, **options)
         content, reasoning, pending = [], [], []
@@ -387,7 +407,7 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
                                     call['arguments'] += part.function.arguments or ''
                         if delta.content:
                             content.append(delta.content)
-                            if not calls:
+                            if publish and not calls:
                                 pending.append(delta.content)
                                 now = time.monotonic()
                                 if not visible or now - last_emit >= .12:
@@ -404,7 +424,7 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
             if visible:
                 self.reply_event('reply_reset', {})
             raise
-        if finish_reason not in {'stop', 'tool_calls'} and calls:
+        if finish_reason not in {'stop', 'tool_calls'} and calls and (publish or finish_reason != 'length'):
             raise ValueError('模型工具调用流未完整结束')
         message = SimpleNamespace(content=''.join(content), reasoning_content=''.join(reasoning) or None,
             tool_calls=[SimpleNamespace(id=call['id'], function=SimpleNamespace(
@@ -460,7 +480,10 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
                         terminal = 'end'
                     elif name in {'submit_report', 'submit_plan'}:
                         terminal = result
-                    elif name == 'request_confirmation':
+                    elif name == 'explain_plan_major':
+                        self.reply = {'status': 'completed', 'text': result['text']}
+                        terminal = 'end'
+                    elif name == 'request_confirmation' or name in EDIT_TOOLS:
                         terminal = 'end'
             except (ValueError, ValidationError, KeyError, TypeError) as exc:
                 result = {'ok': False, 'error': str(exc)[:300]}
@@ -507,10 +530,15 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
 
     def context(self, role, task=None):
         prompt_name = 'scoped_planner' if role == 'planner' and self.compact_planner() else role
-        prompt = (Path(__file__).parent / 'prompts' / f'{prompt_name}.md').read_text()
+        portfolio = self.execution.get('portfolio_brief') if role == 'planner' else None
+        if portfolio:
+            prompt_name = 'portfolio_planner'
+        prompt = (Path(__file__).parent / 'prompts' / f'{prompt_name}.md').read_text(encoding='utf-8')
         data = {'memories': self.state['memories'], 'profile': effective_profile(self.state),
                 'profile_version': self.state['profile_version'],
                 'plan_authorized': self.authorized, 'task': task}
+        if portfolio:
+            data['portfolio'] = portfolio
         if role == 'coordinator':
             if self.preparing_plan_confirmation():
                 prompt = ('本轮请先核对制表范围和画像。画像齐全时调用 request_confirmation 发出确认卡，'
@@ -524,6 +552,12 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
                     {'scope': item['text'], 'user_request': item.get('user_request')}
                     for item in self.execution.get('plan_confirmations', {}).values() if item.get('text')
                 ]
+            if self.state['plans']:
+                latest = self.state['artifacts'][self.state['plans'][-1]]
+                data['latest_plan'] = {'version': latest['plan_version'], 'count': len(latest['rows']),
+                                       'scope': latest.get('selection_scope')}
+                prompt = ('本对话已有志愿方案。局部修改直接调用对应的志愿编辑工具预览，'
+                          '不要使用 request_confirmation 重做整表。询问为什么没有某个专业用 explain_plan_major。\n' + prompt)
             data['artifacts'] = [{k: a.get(k) for k in ('artifact_id', 'role', 'profile_version', 'missing')}
                                  for a in self.state['artifacts'].values()][-30:]
             latest_history = self.state.get('last_history_query', {})
@@ -578,6 +612,8 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
             return await self.deliver_program_research()
         if ex['phase'] == 'plan_handoff':
             return await self.resolve_authorized_handoff()
+        if ex['phase'] == 'portfolio':
+            return await self.deliver_portfolio()
         if ex['phase'] == 'history_plan_prepare':
             return await self.prepare_history_plan()
         if ex['phase'] == 'scoped_plan_prepare':
@@ -592,9 +628,11 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
                         item['delegation']['agent'] == 'admissions' for item in tasks.values()):
                     return await self.resolve_authorized_handoff()
                 self.append_subtask_status(messages)
-            specialist_limit = 2 if ex.get('scoped_plan') else 8
+            specialist_limit = MAX_PLANNER_CALLS if ex.get('portfolio_brief') else 2 if ex.get('scoped_plan') else 8
             if role != 'coordinator' and ex.get('specialist_calls', 0) >= specialist_limit:
-                self.finish_specialist({'status': 'failed', 'error': '子任务未在预算内交付产物'})
+                error = (f'规划 Agent 已尝试 {specialist_limit} 次，仍未交付合格的完整志愿表。'
+                         if ex.get('portfolio_brief') else '子任务未在预算内交付产物')
+                self.finish_specialist({'status': 'failed', 'error': error})
                 self.save_execution()
                 return {'next_role': 'end' if ex['phase'] == 'done' else 'continue'}
             if role != 'coordinator':
@@ -637,8 +675,8 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
         owner = self.parent or self
         call_number = ex.get('model_call_number', owner.calls)
         step_id = f"tool_{call_number}_{ex['index']}"
-        if ex.get('terminal') is not None:
-            result = {'ok': False, 'error': '本轮已经结束或交接，后续工具未执行'}
+        if ex.get('terminal') is not None or (ex.get('portfolio_brief') and ex['index']):
+            result = {'ok': False, 'error': '本轮已经提交或交接，请根据上一份工具结果继续。'}
             messages.append({'role': 'tool', 'tool_call_id': call['id'], 'content': json.dumps(result, ensure_ascii=False)})
         else:
             before = len(messages)
@@ -716,6 +754,9 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
                 if scope and any(sources.get(cid) != source for cid, source in scope.items()):
                     stale_report = True
                     continue
+                if self.full_plan_requested():
+                    self.execution['research_report_id'] = aid
+                    return await self.deliver_portfolio()
                 return await self.begin_report_plan(aid, sources, observations, tasks)
 
             error = next((result['error'] for result in reversed(results) if result.get('error')), None)
@@ -806,10 +847,60 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
             detail = tool_error or '规划 Agent 未提交可保存的方案。'
         return {'status': 'insufficient_data', 'text': '方案未保存。' + detail}
 
+    async def deliver_portfolio(self):
+        # Confirmed edits are exact commands. New plans must come from a planner model call.
+        ex = self.execution
+        approval = next(iter(ex['plan_confirmations'].values()))
+        started = time.monotonic()
+        edit = 'edit' in approval
+        step = ('portfolio_submit', 'planner', 'submit_plan') if edit else (
+            'portfolio_screen', 'admissions', 'prepare_portfolio')
+
+        def record_step(ok):
+            step_id, role, name = step
+            ex['metrics'].append({'step_id': step_id, 'role': role, 'kind': 'tool', 'name': name, 'ok': ok,
+                                  'duration_ms': (time.monotonic() - started) * 1000})
+
+        try:
+            self.read_ids, self.read_source_ids = set(), set()
+            args = await self.prepare_portfolio(approval)
+            if not edit:
+                record_step(True)
+                step = ('portfolio_delegate', 'coordinator', 'delegate_task')
+                started = time.monotonic()
+                self.delegation = await self.invoke_tool('coordinator', 'delegate_task', {
+                    'agent': 'planner', 'goal': '按已确认的意愿，从候选池中选校、取舍专业、排序并修正审核问题。',
+                    'artifact_ids': [ex['portfolio_metadata']['pool_report_id']],
+                }, step[0])
+                self.delegation['call_id'] = 'automatic_plan'
+                self.state['subtasks'][self.delegation['subtask_id']]['max_model_calls'] = MAX_PLANNER_CALLS
+                record_step(True)
+                ex.update(role='planner', phase='model', specialist_calls=0, pending=[], index=0, terminal=None)
+                ex['observations']['planner'] = []
+                self.role_messages.pop('planner', None)
+                self.save_execution()
+                return {'next_role': 'continue'}
+            result = await self.invoke_tool('planner', 'submit_plan', args, step[0])
+            if result.get('ok', True):
+                self.reply = self.saved_plan_reply()
+            else:
+                ex['observations'].setdefault('planner', []).append({'tool': 'submit_plan', 'result': result})
+                self.reply = self.unsaved_plan_reply(result)
+        except ValueError as exc:
+            self.reply = {'status': 'insufficient_data', 'text': f'{exc}未保存新方案。'}
+        record_step(bool(ex.get('saved_plan_id')))
+        ex['phase'] = 'done'
+        self.save_execution()
+        return {'next_role': 'end'}
+
     def saved_plan_reply(self):
         plan = self.state['artifacts'][self.execution['saved_plan_id']]
         review = self.state['artifacts'][plan['review_id']]
         text = f"已保存第 {plan['plan_version']} 版志愿方案，共 {len(plan['rows'])} 条候选。"
+        if stats := plan.get('coverage'):
+            text += f"覆盖 {stats['schools']} 所学校，历史中位和最近位次均覆盖的有 {stats['reachable']} 项。"
+            if stats['count'] < stats['capacity']:
+                text += f"还有 {stats['capacity'] - stats['count']} 个空位。"
         if plan['excluded']:
             text += f"另有 {len(plan['excluded'])} 条因条件不符已排除。"
         if review['missing']:
@@ -1007,7 +1098,7 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
             if len(history_references) > 1:
                 raise ValueError('不同历史候选的志愿方案请分别确认')
             plans = {cid: pending for cid, pending in confirmations if pending['kind'] == 'plan'}
-            if len(plans) > 1 and any(item.get('candidate_sources') for item in plans.values()):
+            if len(plans) > 1:
                 raise ValueError('已有明确候选范围的志愿方案请分别确认')
             resulting_version = self.state['profile_version'] + sum(p['kind'] == 'hard' for _, p in confirmations)
             if any(p['kind'] == 'plan' and p['profile_version'] != resulting_version for _, p in confirmations):
@@ -1034,7 +1125,9 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
             if self.authorized:
                 self.execution['plan_confirmations'] = plans
                 approval = next(iter(plans.values()))
-                if approval.get('candidate_sources') and not self.state['plans'] and not approval.get('needs_research'):
+                if ('selection_scope' in approval and not approval.get('needs_research')) or 'edit' in approval:
+                    self.execution.update(phase='portfolio', role='planner')
+                elif approval.get('candidate_sources') and not self.state['plans'] and not approval.get('needs_research'):
                     self.execution.update(phase='scoped_plan_prepare', scoped_plan=True)
             self.messages = self.context('coordinator') + self.recent_messages()
             self.messages.append({'role': 'user', 'content': text})
@@ -1042,7 +1135,9 @@ class MultiAgentRuntime(ProgramResearchFlow, ResearchTools):
             self.save_execution()
         own_client = self.client is None
         try:
-            if own_client:
+            edit_only = self.execution.get('phase') == 'portfolio' and any(
+                'edit' in item for item in self.execution.get('plan_confirmations', {}).values())
+            if own_client and not edit_only:
                 self.client = create_client(self.settings)
                 self.stream_replies = True
             remaining = RUN_TIMEOUT_SECONDS - self.base_elapsed

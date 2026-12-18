@@ -6,6 +6,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from database.models import AdmissionRecord, AgentTask, University, User, UserProfile, get_db
 from services.auth_service import get_current_user
+from services.personal_model import personal_settings
 from services.llm_service import generate_detail_ui
 
 router = APIRouter(prefix="/api/v1", tags=["detail"])
@@ -75,9 +76,10 @@ async def get_ai_report(
         raise HTTPException(status_code=404, detail="本省份和科类暂无该候选的录取记录")
     candidate = {"university_name": school.name, "city": school.city, "university_type": school.university_type,
                  "major_name": body.major_name, "enrollment_type": enrollment_type, "admission_history": history[-3:]}
+    settings = personal_settings(db, current_user.id)
     db.close()
     try:
-        result = await generate_detail_ui(profile, candidate)
+        result = await generate_detail_ui(profile, candidate, settings=settings)
     except Exception:
         raise HTTPException(status_code=500, detail="模型服务暂时无法生成报告，请稍后重试") from None
     return {"code": 200, "message": "success", "data": result}

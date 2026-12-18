@@ -117,8 +117,8 @@ class ParallelAgentTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn('admissions_report', kwargs['messages'][-1]['content'])
                 if outcome == 'oversized':
                     report = json.loads(kwargs['messages'][-1]['content'])['admissions_report']
-                    self.assertEqual(len(report['candidates']), 45)
-                    self.assertEqual(len(report['source_ids']), 45)
+                    self.assertEqual(len(report['candidates']), 50)
+                    self.assertEqual(len(report['source_ids']), 50)
                     self.assertEqual({(c['major_name'], c['reference_rank']) for c in report['candidates']},
                                      {(f'计算机专业{i}', rank) for i in range(5) for rank in (17500, 20000, 24000)})
                 steps.append('planner')

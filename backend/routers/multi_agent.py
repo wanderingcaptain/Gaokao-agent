@@ -13,6 +13,7 @@ from sqlalchemy import select, update, func
 from database.models import (AdmissionRecord, ConversationSettings, MultiAgentSession,
     SessionLocal, User, UserProfile, AgentRun, ArtifactRecord, SourceRecord, RunEvent, RunStep, UserKnowledge)
 from services.auth_service import get_current_user
+from services.personal_model import PERSISTENT, personal_settings, save_personal
 from services.run_store import encode, load_state, save_state, public_run, event, record_outcome, TERMINAL
 from services.run_worker import RunWorker
 from services import debug_trace, knowledge
@@ -206,9 +207,11 @@ def plan_library(user: User = Depends(get_current_user)):
     with SessionLocal() as db:
         body = ArtifactRecord.body_json
         rows = db.execute(select(ArtifactRecord.session_id, ArtifactRecord.artifact_id,
-            func.coalesce(ConversationSettings.title, func.substr(func.json_extract(
-                MultiAgentSession.state_json, '$.conversation[0].content'), 1, 40)).label('title'),
             ConversationSettings.archived.label('archived'),
+            ConversationSettings.title.label('conversation_title'),
+            func.json_extract(body, '$.change_summary').label('change_summary'),
+            func.json_extract(body, '$.selection_scope.majors[0]').label('major_scope'),
+            func.json_extract(body, '$.rows[0].university_name').label('first_school'),
             func.json_extract(body, '$.plan_version').label('version'),
             func.json_extract(body, '$.target_year').label('year'),
             func.json_array_length(body, '$.rows').label('count'),
@@ -217,7 +220,7 @@ def plan_library(user: User = Depends(get_current_user)):
             .outerjoin(ConversationSettings, ConversationSettings.session_id == MultiAgentSession.id)
             .where(MultiAgentSession.user_id == user.id, func.json_type(body, '$.rows') == 'array')
             .order_by(func.json_extract(body, '$.created_at').desc(), ArtifactRecord.artifact_id))
-        return {'plans': [dict(row) for row in rows.mappings()]}
+        return {'plans': [{**row, 'title': f'{user.username}的志愿表'} for row in rows.mappings()]}
 
 
 @router.get('/plans/{sid}/{aid}')
@@ -280,10 +283,46 @@ def read(sid: str, user: User = Depends(get_current_user)):
                 'runs': [public_run(run) for run in runs]}
 
 
+class DeepSeekConfig(Input):
+    model: Literal['deepseek-v4-pro', 'deepseek-flash']
+    api_key: str = Field(min_length=12, max_length=256, pattern=r'^sk-[A-Za-z0-9_-]+$', repr=False)
+
+
+@router.get('/settings/deepseek')
+def deepseek_status(user: User = Depends(get_current_user)):
+    with SessionLocal() as db:
+        item = personal_settings(db, user.id)
+        return {'model': item.model if item else None, 'persistent': PERSISTENT}
+
+
+@router.put('/settings/deepseek')
+def configure_deepseek(body: DeepSeekConfig, user: User = Depends(get_current_user)):
+    with SessionLocal() as db:
+        user_write_lock(db, user.id)
+        require_idle(db, user.id)
+        try:
+            save_personal(db, user.id, body.model, body.api_key)
+        except OSError:
+            raise HTTPException(500, 'Windows 无法保护密钥，请检查当前系统账号。') from None
+    return {'ok': True}
+
+
+@router.delete('/settings/deepseek')
+def forget_deepseek(user: User = Depends(get_current_user)):
+    with SessionLocal() as db:
+        user_write_lock(db, user.id)
+        require_idle(db, user.id)
+        save_personal(db, user.id)
+    return {'ok': True}
+
+
 @router.get('/models')
 def chat_models(_user: User = Depends(get_current_user)):
-    settings = [ModelSettings.from_env(provider) for provider in CHAT_PROVIDERS]
-    default = ModelSettings.from_env().provider
+    with SessionLocal() as db:
+        personal = personal_settings(db, _user.id)
+    settings = [personal if personal and provider == 'deepseek' else ModelSettings.from_env(provider)
+                for provider in CHAT_PROVIDERS]
+    default = (personal or ModelSettings.from_env()).provider
     return {'default_provider': default if default in CHAT_PROVIDERS else 'qwen',
             'models': [{'provider': item.provider, 'name': item.model, 'configured': item.has_api_key}
                        for item in settings]}
@@ -311,7 +350,8 @@ async def message(sid: str, body: Message, request: Request, response: Response,
         else:
             require_idle(db, user.id)
             if body.model_provider:
-                selected = ModelSettings.from_env(body.model_provider)
+                personal = personal_settings(db, user.id) if body.model_provider == 'deepseek' else None
+                selected = personal or ModelSettings.from_env(body.model_provider)
                 if not selected.has_api_key:
                     raise HTTPException(422, f'{selected.model} 尚未配置 API 密钥，请选择其他模型')
                 payload['model_name'] = selected.model
@@ -333,9 +373,12 @@ async def message(sid: str, body: Message, request: Request, response: Response,
                 raise HTTPException(422, '确认项已使用或过期，请查看当前确认项')
             plan_confirmations = [state['pending'][cid] for cid in body.confirmed_ids
                                   if state['pending'][cid]['kind'] == 'plan']
-            if len(plan_confirmations) > 1 and any(item.get('candidate_sources') for item in plan_confirmations):
+            if len(plan_confirmations) > 1:
                 raise HTTPException(422, '已有明确候选范围的志愿方案请分别确认')
             if plan_confirmations:
+                confirmation = plan_confirmations[0]
+                if 'base_plan_id' in confirmation and confirmation['base_plan_id'] != (state['plans'] or [None])[-1]:
+                    raise HTTPException(409, '方案已更新，请基于最新版重新提出请求')
                 payload['plan_stage'] = 'generation'
                 try:
                     require_plan_profile(state)

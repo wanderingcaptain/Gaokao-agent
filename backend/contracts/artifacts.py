@@ -1,5 +1,6 @@
 """多 Agent 的版本化交接协议；尚未替代现有持久化/API格式。"""
 from typing import Literal
+from contracts.plan_limits import MAX_CHOICES
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
@@ -47,7 +48,7 @@ class PlanItem(Contract):
 class PlanDraft(Scope):
     artifact_id: str = Field(min_length=1)
     evidence_pack_id: str = Field(min_length=1)
-    items: list[PlanItem] = Field(min_length=1, max_length=45)
+    items: list[PlanItem] = Field(min_length=1, max_length=MAX_CHOICES)
     strategy: str = Field(min_length=1)
 
     @model_validator(mode="after")

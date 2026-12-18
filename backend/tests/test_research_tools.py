@@ -116,6 +116,18 @@ class ResearchToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rt.state['plans'], [])
         await call('planner', 'stage_plan_rows', {'rows': plan(1, 2)['rows']})
         await call('planner', 'submit_plan', {'strategy': '按兴趣比较'})
+        rt.authorized = False
+        await call('coordinator', 'list_plan_choices', {})
+        await call('planner', 'explain_plan_major', {'major': '专业1'})
+        await call('coordinator', 'move_plan_choice', {'position': 1, 'new_position': 2})
+        await call('planner', 'remove_plan_choices', {'positions': [1]})
+        rt.major_catalog = lambda: [('广东', '物理类', '专业3'), ('广东', '物理类', '专业1')]
+        with patch('tools.plan_operations.plan_pool', return_value=[fact(3, university_id='u3')]):
+            await call('coordinator', 'add_plan_choice', {'school': '测试大学', 'major': '专业3'})
+            await call('planner', 'replace_plan_choices', {'positions': [1], 'new_major': '专业3'})
+            await call('planner', 'increase_plan_major', {'major': '专业3'})
+        with patch('tools.plan_operations.plan_pool', return_value=[fact(4, university_id='u4', major_name='专业1')]):
+            await call('planner', 'fill_plan_vacancies', {})
         original = rt.state['profile']
         rt.state['profile'] = {'basic_info': {'province': '广东', 'target_year': 2027, 'subject_type': '历史类'}}
         await call('coordinator', 'precheck_major_subjects', {'majors': ['计算机相关']})
@@ -463,7 +475,8 @@ class ResearchToolTests(unittest.IsolatedAsyncioTestCase):
                                                    ('request_confirmation', {'text': '不该执行'})])]
         messages = []
         self.assertEqual(await rt.tools('coordinator', NS(tool_calls=calls), messages), 'end')
-        self.assertEqual([item['text'] for item in rt.state['pending'].values()], ['生成志愿方案？'])
+        self.assertEqual(len(rt.state['pending']), 1)
+        self.assertIn('至少 30 所学校', next(iter(rt.state['pending'].values()))['text'])
         self.assertEqual([m['tool_call_id'] for m in messages], ['0', '1'])
         self.assertFalse(json.loads(messages[1]['content'])['ok'])
 

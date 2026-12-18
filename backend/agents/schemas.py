@@ -1,9 +1,10 @@
 """V2 model-facing contracts. IDs, authorization and versions are server-owned."""
 from typing import Annotated, Literal
+from contracts.plan_limits import MAX_CHOICES
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 Role = Literal['coordinator', 'major_research', 'admissions', 'planner']
-MAX_PLAN_REPORT_CANDIDATES = 45
+MAX_PLAN_REPORT_CANDIDATES = MAX_CHOICES
 
 class Input(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
@@ -150,8 +151,8 @@ class PlanBatch(Input):
     rows: list[Row] = Field(min_length=1, max_length=10)
 
 class TierRules(Input):
-    steady_from: int
-    safe_from: int
+    steady_from: float = Field(allow_inf_nan=False)
+    safe_from: float = Field(allow_inf_nan=False)
 
     @model_validator(mode='after')
     def ordered(self):
@@ -161,10 +162,48 @@ class TierRules(Input):
 
 class Plan(Input):
     tier_rules: TierRules | None = None
-    rows: list[Row] = Field(default_factory=list, max_length=45)
+    rows: list[Row] = Field(default_factory=list, max_length=MAX_CHOICES)
     strategy: str = Field(min_length=1, max_length=4000)
     target_year: int | None = Field(default=None, ge=2000, le=2100)
     base_plan_id: str | None = Field(default=None, min_length=1, max_length=100)
+
+
+class PortfolioPick(Input):
+    candidate_id: int = Field(ge=1)
+    reason: str = Field(min_length=1, max_length=160, description='简述选择这个院校专业的具体理由')
+
+
+class PortfolioSubmission(Input):
+    strategy: str = Field(min_length=1, max_length=1000, description='具体说明院校、专业取舍和排序依据')
+    rows: list[PortfolioPick] = Field(max_length=MAX_CHOICES)
+
+
+class PortfolioChange(PortfolioPick):
+    position: int = Field(ge=1, le=MAX_CHOICES, description='上轮草案中的志愿序号，从 1 开始')
+
+
+class PortfolioRevision(Input):
+    strategy: str = Field(min_length=1, max_length=1000)
+    changes: list[PortfolioChange] = Field(max_length=MAX_CHOICES, description='只需修正编排依据时传空数组')
+
+
+def portfolio_tool(candidate_ids, target, *, revising=False):
+    parameters = PortfolioSubmission.model_json_schema()
+    parameters['properties']['rows'].update(minItems=target, maxItems=target,
+        description=f'你的最终志愿顺序。恰好 {target} 项，编号不能重复。')
+    parameters['$defs']['PortfolioPick']['properties']['candidate_id']['enum'] = [int(cid) for cid in candidate_ids]
+    description = '提交完整有序方案。只保存审核通过的版本。'
+    if revising:
+        revision = PortfolioRevision.model_json_schema()
+        parameters['$defs'].update(revision['$defs'])
+        parameters['$defs']['PortfolioChange']['properties']['position']['maximum'] = target
+        parameters['properties']['changes'] = revision['properties']['changes']
+        parameters['required'].remove('rows')
+        description = ('优先提交 changes，只替换上轮草案中指定位置的志愿，其余原样保留。'
+                       '需要整表重排时改传完整 rows。两者只能传一个，均需更新 strategy。')
+    return {'type': 'function', 'function': {'name': 'submit_plan', 'parameters': parameters,
+        'description': description}}
+
 
 class PlanCandidateName(Input):
     school: str = Field(min_length=1, max_length=100)
@@ -177,7 +216,57 @@ class SubjectPrecheck(Input):
         description='用户本轮要求报考的全部本科专业名或方向。逐项填写，保留同时提到的其他方向。')
 
 
-class Confirmation(Input):
+MajorNames = list[Annotated[str, Field(min_length=1, max_length=80)]]
+CityNames = list[Annotated[str, Field(min_length=1, max_length=50)]]
+
+
+class PlanScope(Input):
+    majors: MajorNames = Field(default_factory=list, max_length=25,
+        description='整表限定的专业名称或方向。计算机相关填计算机类，仅计算机科学与技术填完整专业名。')
+    cities: CityNames = Field(default_factory=list, max_length=20, description='明确只接受的院校城市')
+    excluded_majors: MajorNames = Field(default_factory=list, max_length=25)
+    excluded_cities: CityNames = Field(default_factory=list, max_length=20)
+    preferred_majors: MajorNames = Field(default_factory=list, max_length=25, description='仅优先考虑，不限于此')
+    preferred_cities: CityNames = Field(default_factory=list, max_length=20)
+
+
+class PlanFilter(Input):
+    positions: list[Annotated[int, Field(ge=1, le=MAX_CHOICES)]] = Field(default_factory=list, max_length=MAX_CHOICES)
+    city: str = Field(default='', max_length=50)
+    school: str = Field(default='', max_length=100)
+    major: str = Field(default='', max_length=80)
+
+
+class RemoveChoices(PlanFilter):
+    @model_validator(mode='after')
+    def require_filter(self):
+        if not (self.positions or self.city or self.school or self.major):
+            raise ValueError('请选择志愿序号、城市、院校或专业')
+        return self
+
+
+class ReplaceChoices(RemoveChoices):
+    new_city: str = Field(default='', max_length=50)
+    new_major: str = Field(default='', max_length=80)
+    new_school: str = Field(default='', max_length=100)
+
+
+class IncreaseMajor(Input):
+    major: str = Field(min_length=1, max_length=80)
+    count: int = Field(default=1, ge=1, le=MAX_CHOICES)
+    city: str = Field(default='', max_length=50)
+
+
+class MajorQuestion(Input):
+    major: str = Field(min_length=1, max_length=80)
+
+
+class MoveChoice(Input):
+    position: int = Field(ge=1, le=MAX_CHOICES)
+    new_position: int = Field(ge=1, le=MAX_CHOICES)
+
+
+class Confirmation(PlanScope):
     text: str = Field(min_length=1, max_length=12000)
     candidate_ids: list[Annotated[int, Field(ge=1)]] = Field(default_factory=list, max_length=10,
         description='用户明确指定且已查到的候选编号。')
@@ -227,7 +316,14 @@ class ProfileUpdate(Input):
         return self
 
 
-SCHEMAS = {'get_profile': Input, 'update_profile': ProfileUpdate, 'list_artifacts': ListArtifacts,
+EDIT_TOOLS = {
+    'add_plan_choice': PlanCandidateName, 'remove_plan_choices': RemoveChoices,
+    'replace_plan_choices': ReplaceChoices, 'increase_plan_major': IncreaseMajor,
+    'move_plan_choice': MoveChoice, 'fill_plan_vacancies': Input,
+}
+PLAN_TOOLS = {**EDIT_TOOLS, 'list_plan_choices': PlanFilter, 'explain_plan_major': MajorQuestion}
+
+SCHEMAS = {**PLAN_TOOLS, 'get_profile': Input, 'update_profile': ProfileUpdate, 'list_artifacts': ListArtifacts,
     'read_sources': Sources, 'get_candidate_details': Candidates,
     'analyze_historical_risk': Analysis, 'compare_candidates': Comparison, 'validate_plan': Plan,
     'search_sources': Search, 'query_candidates': Query, 'lookup_admission_history': HistoryLookup,
@@ -247,8 +343,18 @@ for _role, _permissions in PERMISSIONS.items():
     if _role != 'major_research':
         _permissions.update({'get_candidate_details', 'analyze_historical_risk', 'compare_candidates'})
 PERMISSIONS['planner'].update({'validate_plan', 'stage_plan_rows'})
+for _role in ('coordinator', 'planner'):
+    PERMISSIONS[_role].update(PLAN_TOOLS)
 
 DESCRIPTIONS = {
+    'list_plan_choices': '只读本对话最新版志愿表。可按从1开始的序号、城市、学校或专业筛选，多个条件取交集。',
+    'explain_plan_major': '回答志愿表为什么没有某专业。核对当前表、范围、历史库和考生条件。只读，直接交付。',
+    'add_plan_choice': '向最新版志愿表增加一个明确指定的院校及专业。使用完整名称。满表时预览调出项，确认后保存。',
+    'remove_plan_choices': '删除最新版中符合条件的全部志愿。按序号用 positions 数组，城市用 city，多个条件取交集。只预览，确认后保存。',
+    'replace_plan_choices': '批量替换选中行。原条件用 city、school、major、positions，新要求用 new_city、new_school、new_major。不传新要求时自动找原筛选范围外的替代项。确认后保存。',
+    'increase_plan_major': '增加指定专业的志愿数量，count 为新增条数，可限制城市。满表时预览调出项，确认后保存。',
+    'move_plan_choice': '将指定序号的志愿移到新位置，序号从1开始。确认后保存。',
+    'fill_plan_vacancies': '按原专业与地域范围补齐空位，保留现有志愿，确认后保存。',
     'get_profile': '读取当前画像、已确认记忆、版本、志愿表授权状态与缺失信息。',
     'update_profile': '保存考生本轮明确提供或更正的省份、科类、位次、总分、年份或选科。quote 必须逐字引用本轮用户原话，只提交其中明确给出的字段。',
     'list_artifacts': '分页列出当前画像版本的研究产物及测试表；支持按角色过滤。',

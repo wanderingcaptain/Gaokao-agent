@@ -7,7 +7,11 @@ from collections import defaultdict, deque
 from copy import deepcopy
 from uuid import uuid4
 
-from agents.schemas import MAX_PLAN_REPORT_CANDIDATES, PERMISSIONS, SCHEMAS, PlanAdmissionsReport
+from agents.schemas import MAX_PLAN_REPORT_CANDIDATES, PERMISSIONS, PLAN_TOOLS, SCHEMAS, PlanAdmissionsReport
+from contracts.plan_limits import GUANGDONG_MIN_SCHOOLS, MAX_CHOICES
+from tools.plan_operations import PlanOperations, full_plan_text, plan_scope
+from tools.plan_selection import coverage, extended, reachable
+from tools.portfolio_planner import check_portfolio, repair_feedback
 from agents.research import history_major_names, public_query
 from tools.planning import (effective_profile, candidate_detail, constraint_differences, historical_risk,
                             missing_plan_fields, normalize_gaokao_profile, require_plan_profile)
@@ -41,7 +45,7 @@ def history_table(candidates, years):
     return '\n'.join(lines)
 
 
-class ResearchTools:
+class ResearchTools(PlanOperations):
     def artifact(self, role, body, artifact_id=None):
         aid = artifact_id or 'artifact_' + uuid4().hex
         self.state['artifacts'][aid] = {'artifact_id': aid, 'role': role,
@@ -361,6 +365,8 @@ class ResearchTools:
         try:
             if not self.authorized:
                 raise ValueError('生成/更新表格未授权')
+            if self.full_plan_requested() and not self.execution.get('portfolio_metadata'):
+                raise ValueError('整表需要从已确认的完整范围生成')
             reports = [self.current_artifact(aid) for aid in self.read_ids]
             if not any(a['role'] == 'admissions' for a in reports):
                 raise ValueError('先读取当前版本的招生研究产物')
@@ -368,7 +374,8 @@ class ResearchTools:
                 raise ValueError('没有可提交的候选行')
             if scope and {str(row['candidate_id']) for row in args['rows']} != set(scope):
                 raise ValueError('候选范围必须与本次确认一致，请完整提交已确认的候选')
-            if re.search(r'[冲稳保](?:档|层)|冲稳保|冲[/／]稳|[=＝][冲稳保]', args['strategy']):
+            if not self.execution.get('portfolio_brief') and re.search(
+                    r'[冲稳保](?:档|层)|冲稳保|冲[/／]稳|[=＝][冲稳保]', args['strategy']):
                 raise ValueError('分层规则请用 tier_rules 填写，strategy 只写排序依据')
             base_id = args.get('base_plan_id')
             if base_id:
@@ -389,6 +396,8 @@ class ResearchTools:
         profile = effective_profile(self.state)
         for index, item in enumerate(args['rows']):
             try:
+                if handoff_scope and str(item['candidate_id']) not in handoff_scope:
+                    raise ValueError('候选不在本轮交接的招生报告中')
                 candidate = self.known_candidates([item['candidate_id']])[0]
                 if scope and scope.get(str(item['candidate_id'])) != candidate['source_id']:
                     raise ValueError('候选或来源已变化，请按当前证据重新确认')
@@ -434,6 +443,11 @@ class ResearchTools:
             name, raw = 'precheck_major_subjects', {'majors': ['计算机']}
         if name not in PERMISSIONS.get(role, set()):
             raise ValueError('该角色无权调用此工具')
+        portfolio = self.execution.get('portfolio_brief') if role == 'planner' else None
+        if portfolio:
+            if name != 'submit_plan' or not self.authorized or self.execution.get('saved_plan_id'):
+                raise ValueError('本轮整表只能提交已授权的有序方案，审核通过后不能再次提交。')
+            raw = self.planner_submission(raw)
         if name == 'update_profile' and isinstance(raw, dict) and isinstance(raw.get('selected_subjects'), str):
             try:
                 subjects = json.loads(raw['selected_subjects'])
@@ -443,11 +457,14 @@ class ResearchTools:
         plan_admissions_report = role == 'admissions' and name == 'submit_report' and self.authorized
         schema = PlanAdmissionsReport if plan_admissions_report else SCHEMAS[name]
         args = schema.model_validate(raw).model_dump()
+        if name in PLAN_TOOLS:
+            return await self.plan_operation(name, args)
         if name == 'precheck_major_subjects':
             if not self.can_precheck_major_subjects():
                 raise ValueError('当前画像或制表范围不适用该选科预检')
             basic = effective_profile(self.state)['basic_info']
-            return subject_requirements_preview(basic, [major.strip() for major in args['majors']])
+            self.execution['prechecked_majors'] = [major.strip() for major in args['majors']]
+            return subject_requirements_preview(basic, self.execution['prechecked_majors'])
         if name == 'research_program':
             return await self.schedule_program_research(args)
         if name == 'lookup_admission_history':
@@ -539,6 +556,13 @@ class ResearchTools:
                 text = f'是否仅用以下 {len(candidates)} 个候选生成志愿方案？\n\n{labels}'
                 if args['needs_research']:
                     text += '\n\n确认后先完成你要求的补充调查。'
+            elif not self.history_candidate_id and effective_profile(self.state)['basic_info']['province'] == '广东':
+                scope = plan_scope(args, self.execution.get('prechecked_majors'))
+                confirmation['selection_scope'] = scope
+                confirmation['base_plan_id'] = self.state['plans'][-1] if self.state['plans'] else None
+                confirmation['needs_research'] = args['needs_research']
+                description = text + '\n确认后先补充调查。\n' if args['needs_research'] else ''
+                text = description + full_plan_text(scope)
             cid = 'confirm_' + uuid4().hex
             self.state['pending'][cid] = {**confirmation, 'text': text}
             if self.history_candidate_id:
@@ -576,6 +600,10 @@ class ResearchTools:
             if any(item['delegation']['agent'] == args['agent'] and 'result' not in item
                    for item in self.execution.get('parallel_tasks', {}).values()):
                 raise ValueError('该角色已有并行任务，请先等待其结果')
+            if args['agent'] == 'planner' and self.full_plan_requested() and (
+                    not self.execution.get('portfolio_brief') or args['background']
+                    or args['artifact_ids'] != [self.execution['portfolio_metadata']['pool_report_id']]):
+                raise ValueError('整表会在候选池就绪后自动交给规划 Agent，请先完成招生调查。')
             if args['agent'] == 'planner' and not self.authorized:
                 raise ValueError('生成/更新志愿方案尚未经用户确认')
             artifacts = [self.current_artifact(aid) for aid in args['artifact_ids']]
@@ -707,18 +735,32 @@ class ResearchTools:
                     raise ValueError('该候选不在本次确认范围内')
                 self.check_sources([candidate['source_id'], *row['source_ids']], read=True)
                 staged[row['candidate_id']] = row
-            if len(staged) > 45:
-                raise ValueError('最多暂存45行')
+            if len(staged) > MAX_CHOICES:
+                raise ValueError(f'最多暂存{MAX_CHOICES}行')
             self.execution['staged_rows'] = list(staged.values())
             return {'ok': True, 'staged_count': len(staged)}
         if name in {'submit_plan', 'validate_plan'}:
-            if not args['rows']:
+            if not args['rows'] and not portfolio:
                 args['rows'] = deepcopy(self.execution.get('staged_rows', []))
             basic = effective_profile(self.state).get('basic_info', {})
             if basic.get('target_year') and args.get('target_year') not in (None, basic['target_year']):
                 raise ValueError('方案年度必须与已确认画像一致')
             args['target_year'] = args.get('target_year') or basic.get('target_year')
             validation = self.validate_plan(args)
+            metadata = self.execution.get('portfolio_metadata', {})
+            if metadata:
+                for row in validation['rows']:
+                    row['historical_risk'].update(reachable=reachable(row), extended=extended(row))
+                stats = coverage(validation['rows'])
+                if portfolio:
+                    validation['errors'].extend(check_portfolio(validation['rows'], stats, portfolio['requirements'],
+                                                               args['strategy']))
+                    validation['errors'].extend(await self.check_portfolio_sources(validation['rows']))
+                elif metadata.get('full_plan') and (stats['schools'] < GUANGDONG_MIN_SCHOOLS or not stats['reachable']):
+                    validation['errors'].append({'field': 'rows', 'message': '学校覆盖不足或缺少相对可达志愿'})
+                if validation['excluded']:
+                    validation['errors'].append({'field': 'rows', 'message': '志愿条件有变化，请重新核对'})
+                validation['valid'] = not validation['errors']
             if name == 'validate_plan':
                 return validation
             if not self.authorized:
@@ -726,6 +768,18 @@ class ResearchTools:
             source_ids = list(dict.fromkeys(sid for row in args['rows'] for sid in row['source_ids']))
             review_id, review = self.record_plan_review(validation, target_year=args['target_year'],
                                                         source_ids=source_ids, attempt=args)
+            if portfolio:
+                review_ids = self.execution.setdefault('portfolio_reviews', [])
+                review_ids.append(review_id)
+                self.execution.pop('portfolio_revision_id', None)
+                if review['blocking']:
+                    if stats['count'] == portfolio['requirements']['target']:
+                        self.execution['portfolio_revision_id'] = review_id
+                    return repair_feedback(review_id, review, validation['rows'], stats, portfolio)
+                metadata['planning'] = {'provider': self.settings.provider, 'model': self.settings.model,
+                    'pool_size': len(portfolio['candidates']), 'requirements': portfolio['requirements'],
+                    'review_ids': list(review_ids), 'model_calls': self.execution.get('specialist_calls', 0),
+                    'ordered_candidate_ids': [r['candidate_id'] for r in args['rows']]}
             if review['blocking']:
                 if self.authorized and len({r['candidate_id'] for r in args['rows']}) == len(args['rows']):
                     self.execution['staged_rows'] = deepcopy(args['rows'])
@@ -738,6 +792,11 @@ class ResearchTools:
                                       for row in args['rows']},
                 'supersedes_plan_id': self.state['plans'][-1] if self.state['plans'] else None,
                 'plan_version': len(self.state['plans']) + 1}
+            if metadata:
+                payload.update(metadata, coverage=stats)
+            # Keep the score bound to this version, even after profile changes.
+            if basic.get('gaokao_score') is not None:
+                payload['gaokao_score'] = basic['gaokao_score']
             payload['review_id'] = review_id
             payload['policy_versions'] = {str(r['candidate_id']): r.get('qualification', {}).get('data_version')
                 for r in validation['rows'] + validation['excluded']}

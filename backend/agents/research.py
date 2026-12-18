@@ -94,7 +94,7 @@ def cached_history_major_catalog(sessions, refresh_window):
 @lru_cache(maxsize=1)
 def school_directory_hosts():
     path = Path(__file__).resolve().parents[1] / 'database' / 'school_domains.json'
-    directories = json.loads(path.read_text())['directories']
+    directories = json.loads(path.read_text(encoding='utf-8'))['directories']
     return {school: host for directory in directories for school, host in directory['schools'].items()}
 
 
@@ -196,16 +196,7 @@ def query_history(major='', offset=0, *, school='', city='', subject_type='',
             rows = histories[tuple(group[:4])]
             row = rows[-1]
             university = universities[row.university_id]
-            item = {key: getattr(row, key) for key in ('id', 'university_id', 'major_name',
-                'province', 'subject_type', 'year', 'min_score', 'min_rank', 'enrollment_count', 'enrollment_type')}
-            item.update(candidate_id=group.candidate_id, university_name=university.name,
-                city=university.city, university_type=university.university_type,
-                is_sino_foreign=bool(university.is_sino_foreign), eligibility='unknown',
-                admission_history=[{k: getattr(r, k) for k in ('year', 'min_score', 'min_rank',
-                    'max_score', 'avg_score', 'enrollment_count')} for r in rows])
-            digest = hashlib.sha256(json.dumps(item, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:20]
-            item['source_id'] = f'db_{group.candidate_id}_{digest}'
-            candidates.append(item)
+            candidates.append(history_snapshot(rows, university, group.candidate_id))
     next_offset = args.offset + len(candidates)
     return {'ok': True, 'province': province, 'covered_years': covered_years, 'candidates': candidates,
         'offset': args.offset, 'returned': len(candidates), 'total': total,
@@ -213,3 +204,37 @@ def query_history(major='', offset=0, *, school='', city='', subject_type='',
         'next_offset': next_offset if next_offset < total else None,
         'remaining': max(0, total - next_offset),
         'warning': '历史记录不是目标年度资格；年份过滤仅筛选候选，历史保留全部年份；跨年同专业不重复入表'}
+
+
+def history_snapshot(rows, university, candidate_id):
+    row = rows[-1]
+    item = {key: getattr(row, key) for key in ('id', 'university_id', 'major_name',
+        'province', 'subject_type', 'year', 'min_score', 'min_rank', 'enrollment_count', 'enrollment_type')}
+    item.update(candidate_id=candidate_id, university_name=university.name,
+        city=university.city, university_type=university.university_type,
+        is_sino_foreign=bool(university.is_sino_foreign), eligibility='unknown',
+        admission_history=[{k: getattr(r, k) for k in ('year', 'min_score', 'min_rank',
+            'max_score', 'avg_score', 'enrollment_count')} for r in rows])
+    digest = hashlib.sha256(json.dumps(item, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:20]
+    item['source_id'] = f'db_{candidate_id}_{digest}'
+    return item
+
+
+def plan_pool(province, subject_type, *, major_names=(), enrollment_type='普通类'):
+    """Read all matching groups once. Only selected snapshots enter a conversation."""
+    with SessionLocal() as db:
+        fields = (AdmissionRecord.id, AdmissionRecord.university_id, AdmissionRecord.major_name,
+                  AdmissionRecord.province, AdmissionRecord.subject_type, AdmissionRecord.year,
+                  AdmissionRecord.min_score, AdmissionRecord.min_rank, AdmissionRecord.enrollment_count,
+                  AdmissionRecord.enrollment_type, AdmissionRecord.max_score, AdmissionRecord.avg_score)
+        query = select(*fields).where(AdmissionRecord.province == province,
+            AdmissionRecord.subject_type == subject_type, AdmissionRecord.enrollment_type == enrollment_type)
+        if major_names:
+            query = query.where(AdmissionRecord.major_name.in_(major_names))
+        universities = {u.university_id: u for u in db.scalars(select(University))}
+        histories = {}
+        for row in db.execute(query.order_by(AdmissionRecord.year)):
+            if row.university_id in universities:
+                histories.setdefault((row.university_id, row.major_name), []).append(row)
+        return [history_snapshot(rows, universities[uid], min(r.id for r in rows))
+                for (uid, _), rows in histories.items()]

@@ -152,14 +152,14 @@ def _build_detail_user_prompt(profile: dict, university_data: dict) -> str:
 请根据以上信息，严格按系统要求输出 JSON。"""
 
 
-async def generate_detail_ui(profile: dict, university_data: dict) -> dict:
+async def generate_detail_ui(profile: dict, university_data: dict, *, settings=None) -> dict:
     """
     返回 {"html": "...", "chartConfig": {...}}
     失败时抛出异常
     """
     from providers.client import ModelSettings, create_client, request_options
 
-    settings = ModelSettings.from_env()
+    settings = settings or ModelSettings.from_env()
     client = create_client(settings)
     try:
         for attempt in range(2):

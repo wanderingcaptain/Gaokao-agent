@@ -11,6 +11,7 @@ from services.run_store import encode, event, load_state, save_state, record_out
 from services import debug_trace
 from agents.runtime import MultiAgentRuntime, TransientFailure
 from providers.client import ModelSettings
+from services.personal_model import personal_settings
 
 
 class LeaseLost(BaseException):
@@ -141,6 +142,7 @@ class RunWorker:
             state = load_state(db, db.get(MultiAgentSession, run.session_id))
             state['run_id'] = run.id
             payload, execution = json.loads(run.input_json), json.loads(run.checkpoint_json)
+            personal = personal_settings(db, run.user_id) if payload.get('model_provider') in (None, 'deepseek') else None
             cancelled, attempts = run.cancel_requested, run.attempts
         if cancelled or attempts > self.max_attempts:
             self.finish(run_id, {'status': 'cancelled' if cancelled else 'failed',
@@ -148,8 +150,10 @@ class RunWorker:
             return
         options = {}
         if provider := payload.get('model_provider'):
-            settings = ModelSettings.from_env(provider)
+            settings = personal or ModelSettings.from_env(provider)
             options['settings'] = replace(settings, model=payload['model_name'])
+        elif personal:
+            options['settings'] = personal
         runtime = self.runtime_factory(state, execution=execution,
             persist=lambda current, cursor: self.persist(run_id, current, cursor), **options)
         runtime.reply_event = lambda kind, data: self.publish_reply(run_id, kind, data)
