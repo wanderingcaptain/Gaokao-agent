@@ -48,3 +48,8 @@ Thumbs.db
 
 # Project specific
 backend/profiles/
+backend/database/gaokao.db-*
+/runtime/
+/data_scraper/output/quark/
+/data_scraper/output/quark-*.log
+/data_scraper/output/*_考试院投档线.json

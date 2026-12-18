@@ -8,7 +8,37 @@
 
 ## 快速开始
 
-准备 Git 和 Python 3.12。FastAPI 会直接提供仓库自带的网页和静态文件。前端构建、浏览器测试和夸克批量采集使用 Node.js。
+### 下载和双击启动
+
+[下载含 Mac 和 Windows 启动脚本的项目 ZIP](https://github.com/wanderingcaptain/Gaokao-agent/archive/refs/heads/codex/multi-agent-v2.zip)，或克隆 `codex/multi-agent-v2` 分支。完整解压到可写目录。Git 源码版需要 Python 3.12，首次启动联网安装依赖、初始化本机数据库。网页和查询数据随项目提供，无需安装 Node.js 或单独下载数据库。
+
+| 平台 | 项目根目录入口 | 浏览器地址 |
+| --- | --- | --- |
+| macOS | [启动高考Agent.command](启动高考Agent.command) | [打开工作台](http://127.0.0.1:8000/) |
+| Windows 10 / 11 x64 | [启动高考Agent.bat](启动高考Agent.bat) | [打开工作台](http://127.0.0.1:8765/) |
+
+- Mac 可用 `python3.12 --version` 检查环境。解压后若缺少执行权限，在项目目录运行 `chmod +x 启动高考Agent.command`，也可运行 `bash 启动高考Agent.command`。
+- Windows 源码版可用 `py -3.12 --version` 检查 Python Launcher。另附运行时的便携版会优先使用 `runtime\python.exe`，无需安装 Python。可双击 [运行自检.bat](运行自检.bat) 检查数据和密钥读写。
+- 使用时保持终端开启，按 Ctrl+C 停止。首次打开请注册自己的本地账号。点击「查历年录取」，选择招生省份和科类，例如用辽宁、历史类、辽宁大学、法学查询。查分无需 API Key。
+- 如需 AI 对话，在右侧「系统设置 → 配置模型」填写个人 DeepSeek 密钥。Windows 使用当前系统账号加密保存，Mac 的界面配置只在服务运行期间有效。也可以按下方说明配置 `backend/.env`。
+
+### 随项目提供的录取数据
+
+快照包含 2,970 个院校及独立招生单位、149,086 条专业录取记录，物理类和历史类均有覆盖。院校目录数量与各省有记录的院校数量不同。
+
+| 生源省份 | 年份 | 有专业录取记录的院校 | 记录数 |
+| --- | --- | ---: | ---: |
+| 广东 | 2021–2025 | 1,028 | 77,248 |
+| 辽宁 | 2023–2025 | 994 | 42,544 |
+| 江苏 | 2021–2025 | 305 | 29,294 |
+
+江苏为部分院校数据。快照仅含院校和专业录取记录，不含用户账号、聊天、API 密钥、采集底表或一分一段表。目标年计划、报考资格和分省填报规则需另行核实。
+
+Mac 默认使用 `backend/database/gaokao.db`。Windows 双击入口使用 `%LOCALAPPDATA%\GaokaoAgent\three-provinces-20261217` 下的数据库，沿用原 Windows 版账号。以下手动命令默认使用项目目录的数据库。
+
+### 手动运行与开发
+
+准备 Git 和 Python 3.12。前端构建、浏览器测试和夸克批量采集使用 Node.js。
 
 ### 1. 克隆项目并安装依赖
 
@@ -95,7 +125,8 @@ Set-Location backend
 
 浏览器打开 [志愿研究室](http://127.0.0.1:8000/)，注册后可点「查历年录取」，用广东、物理类、计算机验证历史库。配置好模型后，填写考生条件并发一条对话验证模型。服务状态可查看 [健康检查](http://127.0.0.1:8000/api/health)，接口见 [Swagger](http://127.0.0.1:8000/docs)。
 
-`database.import_data` 导入仓库随附的广东 2021–2025 年历史快照，保留已有院校、录取记录和用户数据，可重复执行。
+`database.import_data` 优先导入 [三省查询快照](backend/database/admissions.jsonl.gz)，保留已有院校、录取记录和用户数据，可重复执行。双击启动时用 `--if-needed` 跳过已导入的同一版本。缺少三省快照的旧数据目录仍可使用广东 JSON。若手动清空了录取表，请执行不带 `--if-needed` 的导入命令。
+在 `backend/` 中运行 `python -m database.snapshot database/gaokao.db 新快照.jsonl.gz` 可从本地库导出新文件。导出只读取查询所需的两张表和指定字段。请在发布前核对来源、授权和数据范围。
 同一院校、专业、科类和招生类型下的多专业组可能归集成一条历史记录。目标年度的专业组、选科、学费和计划需要官方资料。
 
 ### 可选模型与常见配置问题
@@ -103,7 +134,7 @@ Set-Location backend
 - **DeepSeek**。填写 `DEEPSEEK_API_KEY`、`DEEPSEEK_MODEL`，官方接口可用模板中的 `DEEPSEEK_BASE_URL`。工作台可从模型菜单逐轮选用，也可以用 `LLM_PROVIDER=deepseek` 设为默认供应商。[DeepSeek API 文档](https://api-docs.deepseek.com/zh-cn/)
 - **本机 Ollama**。先运行 Ollama，并用 `ollama pull qwen3:4b` 下载模型。设置 `LLM_PROVIDER=ollama`、`OLLAMA_BASE_URL=http://127.0.0.1:11434/v1` 和 `OLLAMA_MODEL=qwen3:4b`。回环地址无需配置密钥。Ollama 供传统填报和程序接口使用，工作台模型菜单提供 Qwen 和 DeepSeek。[Ollama 兼容接口](https://docs.ollama.com/api/openai-compatibility)
 - **提示访问被拒、找不到模型或额度不足**。检查 Key、Base URL、模型名称是否属于同一服务商和账号，确认该模型的访问权限及可用额度。建议先只填写供应商专用变量。已导出的终端环境变量优先于 `.env`，其中 `LLM_API_KEY` 和 `LLM_BASE_URL` 会覆盖默认供应商对应配置，`LLM_MODEL` 用于未显式指定供应商的调用。修改后重启后端并刷新页面。
-- **历年录取没有记录或端口已占用**。确认已在 `backend/` 导入历史库，当前查询的招生省份为广东。若端口被占用，修改 Uvicorn 的 `--port` 并访问相同端口。
+- **历年录取没有记录或端口已占用**。确认已导入历史库，并检查省份、科类及年份是否在覆盖范围内。若端口被占用，先检查原来的服务是否仍在运行。
 
 ### 运行与数据管理
 

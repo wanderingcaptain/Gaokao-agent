@@ -1162,7 +1162,8 @@ async function main() {
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'gaokao-workbench-'));
   const port = await freePort();
   const base = 'http://127.0.0.1:' + port;
-  const python = process.env.GAOKAO_TEST_PYTHON || path.join(root, '.venv', 'bin', 'python');
+  const python = process.env.GAOKAO_TEST_PYTHON || (process.platform === 'win32'
+    ? path.join(root, '.venv', 'Scripts', 'python.exe') : path.join(root, '.venv', 'bin', 'python'));
   const backend = path.join(root, 'backend');
   const serverArgs = live && !publicFact && !chatTable
     ? ['-c', 'import sys, uvicorn; from database.import_data import run_import; run_import(); uvicorn.run(sys.argv[2], host="127.0.0.1", port=int(sys.argv[1]), proxy_headers=False)', String(port), withdrawCandidate ? 'portfolio_repair_fixture:app' : 'main:app']

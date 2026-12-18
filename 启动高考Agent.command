@@ -2,9 +2,6 @@
 set -eu
 
 root="${GAOKAO_AGENT_ROOT:-$(cd -- "$(dirname -- "$0")" && pwd -P)}"
-if [[ -z "${GAOKAO_AGENT_ROOT:-}" && ! -f "$root/backend/main.py" ]]; then
-  root="$HOME/Documents/ChatGPT/高考agent"
-fi
 python="$root/.venv/bin/python"
 url="http://127.0.0.1:8000"
 model_root="$root/.venv/gaokao-model"
@@ -46,8 +43,18 @@ wait_ready() {
 
 [[ -f "$root/backend/main.py" && -f "$root/frontend/index.html" ]] ||
   fail "找不到高考 Agent 项目：$root。若已移动项目，请从新目录双击项目内的启动脚本。"
-[[ -x "$python" ]] ||
-  fail "找不到 Python 虚拟环境：$python。请先按项目 README 安装依赖。"
+if [[ ! -x "$python" ]]; then
+  for candidate in python3.12 /opt/homebrew/bin/python3.12 /usr/local/bin/python3.12 \
+                   /Library/Frameworks/Python.framework/Versions/3.12/bin/python3.12 \
+                   "$HOME/miniconda3/bin/python3.12" python3; do
+    if command -v "$candidate" >/dev/null && "$candidate" -c 'import sys; sys.exit(sys.version_info[:2] != (3, 12))' 2>/dev/null; then
+      "$candidate" -m venv "$root/.venv"
+      break
+    fi
+  done
+  [[ -x "$python" ]] || fail '未找到 Python 3.12，请先安装，再双击启动。'
+fi
+"$python" "$root/devtools/bootstrap.py" || fail '依赖安装失败，请检查网络后重试。'
 cd "$root/backend"
 settings="$("$python" - <<'PY'
 from dotenv import load_dotenv
@@ -105,7 +112,8 @@ if backend_ready; then
   printf '高考 Agent 已在运行。\n'
 else
   printf '正在启动高考 Agent…\n'
-  "$python" -m uvicorn main:app --host 127.0.0.1 --port 8000 &
+  "$python" -m database.import_data --if-needed
+  "$python" -m uvicorn main:app --host 127.0.0.1 --port 8000 --no-proxy-headers &
   backend_pid=$!
   wait_ready backend_ready "$backend_pid" '高考 Agent'
 fi

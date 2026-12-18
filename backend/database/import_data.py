@@ -1,11 +1,13 @@
-"""Import the bundled Guangdong historical snapshot without replacing existing rows."""
+"""Import bundled history without replacing existing rows."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 
 from sqlalchemy.dialects.sqlite import insert
 
 from database.models import AdmissionRecord, SessionLocal, University, init_db
+from database.snapshot import NAME, load_history
 
 DATA_DIR = Path(__file__).resolve().parent
 
@@ -54,23 +56,32 @@ def bundled_rows(data_dir):
     return list(universities.values()), list(records.values())
 
 
-def run_import(data_dir=DATA_DIR):
-    universities, records = bundled_rows(data_dir)
+def run_import(data_dir=DATA_DIR, *, if_needed=False):
     init_db()
-    counts = []
+    snapshot = data_dir / NAME
+    source = snapshot if snapshot.exists() else data_dir / 'guangdong_major_scores_2021_2025.json'
+    with source.open('rb') as data:
+        digest = hashlib.file_digest(data, 'sha256').hexdigest()
     with SessionLocal.begin() as db:
-        for model, rows in ((University, universities), (AdmissionRecord, records)):
-            total = 0
-            for offset in range(0, len(rows), 500):
-                result = db.execute(insert(model.__table__).values(rows[offset:offset + 500]).on_conflict_do_nothing())
-                total += result.rowcount
-            counts.append(total)
+        conn = db.connection()
+        conn.exec_driver_sql('CREATE TABLE IF NOT EXISTS admission_imports (digest TEXT PRIMARY KEY)')
+        if if_needed and conn.exec_driver_sql('SELECT 1 FROM admission_imports WHERE digest=?', (digest,)).first():
+            return [0, 0]
+        if source == snapshot:
+            counts = load_history(conn, snapshot)
+        else:
+            counts = []
+            for model, rows in zip((University, AdmissionRecord), bundled_rows(data_dir)):
+                statement = insert(model.__table__).on_conflict_do_nothing()
+                counts.append(conn.execute(statement, rows).rowcount if rows else 0)
+        conn.exec_driver_sql('INSERT OR IGNORE INTO admission_imports VALUES (?)', (digest,))
     return counts
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--if-needed', action='store_true', help='启动时跳过已导入的相同快照')
     parser.add_argument('--data-dir', type=Path, default=DATA_DIR)
     args = parser.parse_args()
-    schools, admissions = run_import(args.data_dir)
+    schools, admissions = run_import(args.data_dir, if_needed=args.if_needed)
     print(f'新增 {schools} 所院校、{admissions} 条历史记录，已有记录已保留。')
